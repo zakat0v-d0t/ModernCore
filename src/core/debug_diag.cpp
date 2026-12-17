@@ -1,4 +1,3 @@
-// Copyright (c) 2026 Softik Inquisitor (@softik_inquisitor) - All Rights Reserved. Proprietary. No copy/mod/redistribution/bundling/AI training (see LICENSE).
 #include "debug_diag.h"
 #include "config.h"
 #include "log.h"
@@ -115,7 +114,7 @@ void DebugDumpOnSimFrameStart(uint64_t frameId, uint32_t cmdSeq, bool menuActive
 	DebugDumpFormatSummary(summary, sizeof(summary));
 
 	DebugDumpLine("========================================================================");
-	DebugDumpLine("ModernCore by Softik Inquisitor | tg: @softik_inquisitor — Frame Dump (SimFrame=%llu CmdSeq=%u)",
+	DebugDumpLine("ModernCore — Frame Dump (SimFrame=%llu CmdSeq=%u)",
 	              static_cast<unsigned long long>(frameId), cmdSeq);
 	DebugDumpLine("Config: L=L%u Tear=%d Async=%d Bdl=%d Font=%d D3dxCopy=%d Ret=%d/%d/%d HiZ=%d Decoupled=%d Raw1000=%d WT=%d SimHz=%u Cap=%u",
 	              static_cast<unsigned>(SentinelLevel()),

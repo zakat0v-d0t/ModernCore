@@ -1,4 +1,3 @@
-// Copyright (c) 2026 Softik Inquisitor (@softik_inquisitor) - All Rights Reserved. Proprietary. No copy/mod/redistribution/bundling/AI training (see LICENSE).
 #include "im3d_capture.h"
 #include "im3d_shadow_motion.h"
 #include "leaf_capture.h"

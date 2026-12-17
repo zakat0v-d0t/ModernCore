@@ -1,4 +1,3 @@
-// Copyright (c) 2026 Softik Inquisitor (@softik_inquisitor) - All Rights Reserved. Proprietary. No copy/mod/redistribution/bundling/AI training (see LICENSE).
 #include "overlay_renderer.h"
 #include "overlay_renderer_internal.h"
 #include "overlay_controller.h"
@@ -370,18 +369,6 @@ void NativeUiRenderer::PushCircleBorder(float cx, float cy, float r, float strok
 	PushRoundBorder(cx - r, cy - r, r * 2.0f, r * 2.0f, r, strokeW, col);
 }
 
-void NativeUiRenderer::PushSocialIcon(int32_t iconIdx, float x, float y, float sz, uint32_t col)
-{
-	if (iconIdx < 0 || iconIdx >= 4) return;
-	const float bx = static_cast<float>(kSocialIconAtlasX + static_cast<uint32_t>(iconIdx) * kSocialIconStride);
-	const float by = static_cast<float>(kSocialIconAtlasY);
-	const float u0 = bx / static_cast<float>(kAtlasW);
-	const float v0 = by / static_cast<float>(kAtlasH);
-	const float u1 = (bx + static_cast<float>(kSocialIconSize)) / static_cast<float>(kAtlasW);
-	const float v1 = (by + static_cast<float>(kSocialIconSize)) / static_cast<float>(kAtlasH);
-	PushAtlasQuad(floorf(x + 0.5f), floorf(y + 0.5f), sz, sz, u0, v0, u1, v1, col);
-}
-
 void NativeUiRenderer::PushFlagIcon(int32_t flagIdx, float x, float y, float w, float h, uint32_t col)
 {
 	if (flagIdx < 0 || flagIdx >= 3) return;
@@ -550,8 +537,7 @@ float NativeUiRenderer::CenteredTextY(int fontIdx, float boxY, float boxH) const
 	return floorf(boxY + boxH * 0.5f - (m_ascent[fontIdx] - m_capH[fontIdx] * 0.5f) + 0.5f);
 }
 
-float NativeUiRenderer::PushBitmapHudLine(UINT sw, UINT sh, float bottomY, const char *line, uint32_t labelOverrideCol,
-                                          int tgLinkStart, int tgLinkLen, bool tgHovered)
+float NativeUiRenderer::PushBitmapHudLine(UINT sw, UINT sh, float bottomY, const char *line, uint32_t labelOverrideCol)
 {
 	int len = static_cast<int>(strlen(line));
 	if (len <= 0) return 0.0f;
@@ -564,19 +550,6 @@ float NativeUiRenderer::PushBitmapHudLine(UINT sw, UINT sh, float bottomY, const
 	const float totalW = static_cast<float>(len) * cellW - scale;
 	const float startX = floorf((static_cast<float>(sw) - totalW) * 0.5f);
 	const float startY = floorf(bottomY - glyphH);
-
-	if (tgLinkStart >= 0 && tgLinkLen > 0 && tgLinkStart + tgLinkLen <= len) {
-		const float lx0 = startX + static_cast<float>(tgLinkStart) * cellW;
-		const float lx1 = lx0 + static_cast<float>(tgLinkLen) * cellW - scale;
-		SetHudTgLinkRect(static_cast<int32_t>(lx0), static_cast<int32_t>(startY),
-		                 static_cast<int32_t>(lx1), static_cast<int32_t>(startY + glyphH),
-		                 static_cast<int32_t>(sw), static_cast<int32_t>(sh));
-		if (tgHovered) {
-			const float uy = startY + glyphH + 2.0f;
-			PushRect(lx0 - 1.0f, uy - 1.0f, (lx1 - lx0) + 2.0f, scale + 2.0f, kColHudOutline);
-			PushRect(lx0, uy, lx1 - lx0, scale, kColHudValue);
-		}
-	}
 
 	constexpr float kInvW = 1.0f / static_cast<float>(kAtlasW);
 	constexpr float kInvH = 1.0f / static_cast<float>(kAtlasH);
@@ -602,8 +575,7 @@ float NativeUiRenderer::PushBitmapHudLine(UINT sw, UINT sh, float bottomY, const
 	for (int i = 0; i < len; ++i) {
 		const unsigned char c = static_cast<unsigned char>(line[i]);
 		if (c <= 32 || c > 126) continue;
-		const bool inHoverTg = tgHovered && tgLinkStart >= 0 && i >= tgLinkStart && i < (tgLinkStart + tgLinkLen);
-		const uint32_t col = (inHoverTg || IsHudValueChar(line, len, i, c)) ? kColHudValue : lblCol;
+		const uint32_t col = IsHudValueChar(line, len, i, c) ? kColHudValue : lblCol;
 		emitGlyph(startX + static_cast<float>(i) * cellW, startY, c - 32, col);
 	}
 	return glyphH;
@@ -642,10 +614,10 @@ void NativeUiRenderer::RenderHud(UINT sw, UINT sh, const TelemetrySnapshot &t, b
 		if (pos < static_cast<int>(sizeof(m_hudLine) - 1)) {
 			if (g_cfg.hudToggleVk != 0u) {
 				_snprintf_s(m_hudLine + pos, sizeof(m_hudLine) - static_cast<size_t>(pos), _TRUNCATE,
-				            "  L%u  TG: @SOFTIK_INQUISITOR | %s", t.level, g_cfg.hudToggleKeyName);
+				            "  L%u | %s", t.level, g_cfg.hudToggleKeyName);
 			} else {
 				_snprintf_s(m_hudLine + pos, sizeof(m_hudLine) - static_cast<size_t>(pos), _TRUNCATE,
-				            "  L%u  TG: @SOFTIK_INQUISITOR", t.level);
+				            "  L%u", t.level);
 			}
 		}
 
@@ -680,13 +652,7 @@ void NativeUiRenderer::RenderHud(UINT sw, UINT sh, const TelemetrySnapshot &t, b
 	}
 
 	float curBottomY = static_cast<float>(sh) - 10.0f;
-	static constexpr const char kTgTag[] = "TG: @SOFTIK_INQUISITOR";
-	const char *tgPtr = strstr(m_hudLine, kTgTag);
-	const int tgStart = tgPtr ? static_cast<int>(tgPtr - m_hudLine) : -1;
-	const int tgLen   = static_cast<int>(sizeof(kTgTag) - 1u);
-	const bool tgHov  = IsHudTgLinkHovered();
-	m_lastTgHovered   = tgHov;
-	const float mainH = PushBitmapHudLine(sw, sh, curBottomY, m_hudLine, 0u, tgStart, tgLen, tgHov);
+	const float mainH = PushBitmapHudLine(sw, sh, curBottomY, m_hudLine);
 	if (debugHud && mainH > 0.0f) {
 		curBottomY -= (mainH + 6.0f);
 		const float dbg1H = PushBitmapHudLine(sw, sh, curBottomY, m_hudDbgLine1);
@@ -746,8 +712,7 @@ void NativeUiRenderer::Render(ID3D11Device *dev, ID3D11DeviceContext *ctx, ID3D1
 	if (!st.hudVisible && !st.menuOpen && !debugHud) return;
 	if (!EnsureInit(dev)) return;
 
-	const bool tgHovNow = IsHudTgLinkHovered();
-	const bool hudTextDue = !m_hudLine[0] || debugHud != m_lastDebugHud || tgHovNow != m_lastTgHovered ||
+	const bool hudTextDue = !m_hudLine[0] || debugHud != m_lastDebugHud ||
 	                        (GetTickCount64() - m_lastHudTick) >= 250u;
 	const bool canReuseVb = !st.menuOpen && m_vbCacheValid && !hudTextDue &&
 	                        m_vbCacheSw == sw && m_vbCacheSh == sh && !m_atlasDirty && m_vbCachedCount > 0u;

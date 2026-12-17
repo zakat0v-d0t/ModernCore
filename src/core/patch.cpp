@@ -1,4 +1,3 @@
-// Copyright (c) 2026 Softik Inquisitor (@softik_inquisitor) - All Rights Reserved. Proprietary. No copy/mod/redistribution/bundling/AI training (see LICENSE).
 #include "patch.h"
 #include "config.h"
 #include "gta_addrs.h"

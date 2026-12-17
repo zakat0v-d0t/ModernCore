@@ -1,4 +1,3 @@
-// Copyright (c) 2026 Softik Inquisitor (@softik_inquisitor) - All Rights Reserved. Proprietary. No copy/mod/redistribution/bundling/AI training (see LICENSE).
 #include "config.h"
 
 #include <atomic>
@@ -47,7 +46,7 @@ void WriteIniUtf8(bool onlyIfMissing)
 	if (g_cfg.language != 0u) {
 		n = _snprintf_s(
 			buf, sizeof(buf), _TRUNCATE,
-			"; ModernCore by Softik Inquisitor | tg: @softik_inquisitor (https://t.me/softik_inquisitor)\r\n"
+			"; ModernCore\r\n"
 			"; 1 = on, 0 = off. Most changes apply immediately; window/engine flags apply on restart.\r\n"
 			"\r\n"
 			"[ModernCore]\r\n"
@@ -192,7 +191,7 @@ void WriteIniUtf8(bool onlyIfMissing)
 	} else {
 		n = _snprintf_s(
 			buf, sizeof(buf), _TRUNCATE,
-			"; ModernCore by Softik Inquisitor | tg: @softik_inquisitor (https://t.me/softik_inquisitor)\r\n"
+			"; ModernCore\r\n"
 			"; 1 = вкл, 0 = выкл. Изменения применяются сразу либо после перезапуска игры.\r\n"
 			"\r\n"
 			"[ModernCore]\r\n"
@@ -377,8 +376,7 @@ void InitPaths(void *hModule)
 		*slash = '\0';
 
 	// Enforce canonical module stem while preserving whatever extension the user chose (.asi, .dll, etc.).
-	// Note: ':' is illegal in Windows filenames, so "(tg @softik_inquisitor)" is used.
-	static constexpr const char kCanonicalStem[] = "ModernCore(tg @softik_inquisitor)";
+	static constexpr const char kCanonicalStem[] = "ModernCore";
 	const char *baseName = strrchr(g_modPath, '\\');
 	baseName = baseName ? (baseName + 1) : g_modPath;
 	const char *dot = strrchr(baseName, '.');

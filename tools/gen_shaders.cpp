@@ -1,4 +1,3 @@
-// Copyright (c) 2026 Softik Inquisitor (@softik_inquisitor) - All Rights Reserved.
 // Build-time HLSL -> DXBC precompiler for ModernCore built-in shaders.
 #define NOMINMAX
 #define WIN32_LEAN_AND_MEAN

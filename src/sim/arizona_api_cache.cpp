@@ -1,4 +1,3 @@
-// Copyright (c) 2026 Softik Inquisitor (@softik_inquisitor) - All Rights Reserved. Proprietary. No copy/mod/redistribution/bundling/AI training (see LICENSE).
 #include "arizona_api_cache.h"
 
 #include "../core/config.h"
@@ -14,6 +13,15 @@
 namespace mc::sim {
 
 namespace {
+
+static __forceinline void WriteFsDword(DWORD offset, DWORD val)
+{
+#if defined(__clang__)
+	__asm__ volatile("movl %0, %%fs:(%1)" : : "r"(val), "r"(offset) : "memory");
+#else
+	__writefsdword(offset, val);
+#endif
+}
 
 using GetModuleHandleAFn   = HMODULE(WINAPI *)(LPCSTR);
 using GetModuleHandleWFn   = HMODULE(WINAPI *)(LPCWSTR);
@@ -219,7 +227,7 @@ HMODULE WINAPI HkGetModuleHandleA(LPCSTR name)
 	if (match && match->epoch == epoch && (now - match->time) < kCacheTtlMs) {
 		if (match->confirmed) {
 			if (!match->mod)
-				__writefsdword(0x34u, match->lastErr);
+				WriteFsDword(0x34u, match->lastErr);
 			return match->mod;
 		}
 		HMODULE mod = g_origGetModHandle(name);
@@ -291,7 +299,7 @@ DWORD WINAPI HkGetFileAttributesA(LPCSTR path)
 	if (match && (now - match->time) < kCacheTtlMs) {
 		if (match->confirmed) {
 			if (match->attrs == INVALID_FILE_ATTRIBUTES)
-				__writefsdword(0x34u, match->lastErr);
+				WriteFsDword(0x34u, match->lastErr);
 			return match->attrs;
 		}
 		const DWORD attrs = g_origGetFileAttr(path);
@@ -366,7 +374,7 @@ HMODULE WINAPI HkGetModuleHandleW(LPCWSTR name)
 	if (match && match->epoch == epoch && (now - match->time) < kCacheTtlMs) {
 		if (match->confirmed) {
 			if (!match->mod)
-				__writefsdword(0x34u, match->lastErr);
+				WriteFsDword(0x34u, match->lastErr);
 			return match->mod;
 		}
 		HMODULE mod = g_origGetModHandleW(name);
@@ -438,7 +446,7 @@ DWORD WINAPI HkGetFileAttributesW(LPCWSTR path)
 	if (match && (now - match->time) < kCacheTtlMs) {
 		if (match->confirmed) {
 			if (match->attrs == INVALID_FILE_ATTRIBUTES)
-				__writefsdword(0x34u, match->lastErr);
+				WriteFsDword(0x34u, match->lastErr);
 			return match->attrs;
 		}
 		const DWORD attrs = g_origGetFileAttrW(path);

@@ -1,4 +1,3 @@
-// Copyright (c) 2026 Softik Inquisitor (@softik_inquisitor) - All Rights Reserved. Proprietary. No copy/mod/redistribution/bundling/AI training (see LICENSE).
 #include "retained/ped_attach_lock.h"
 #include "retained/motion_tracker.h"
 
@@ -116,6 +115,13 @@ uint16_t g_gridCurGen = 1u;
 
 RescueEntry g_rescues[kMaxRescues]{};
 uint32_t    g_rescueCount = 0u;
+
+constexpr uint32_t kRemoteMissSlots = 128u;
+struct RemoteMissEntry {
+	uintptr_t key       = 0u;
+	uint8_t   missCount = 0u;
+};
+RemoteMissEntry g_remoteMiss[kRemoteMissSlots]{};
 
 inline uint32_t HashPtr(uintptr_t v)
 {
@@ -396,6 +402,25 @@ RemotePedEntry *FindOrAllocPed(uintptr_t pedKey, uint16_t &outSlot)
 	g_peds[useIdx].pedKey = pedKey;
 	outSlot = static_cast<uint16_t>(useIdx);
 	return &g_peds[useIdx];
+}
+
+uint8_t *FindOrAllocRemoteMiss(uintptr_t key)
+{
+	if (key == 0u) return nullptr;
+	const uint32_t start = HashPtr(key) & (kRemoteMissSlots - 1u);
+	for (uint32_t p = 0u; p < 8u; ++p) {
+		const uint32_t idx = (start + p) & (kRemoteMissSlots - 1u);
+		if (g_remoteMiss[idx].key == key || g_remoteMiss[idx].key == 0u) {
+			if (g_remoteMiss[idx].key == 0u) {
+				g_remoteMiss[idx].key = key;
+				g_remoteMiss[idx].missCount = 0u;
+			}
+			return &g_remoteMiss[idx].missCount;
+		}
+	}
+	g_remoteMiss[start].key = key;
+	g_remoteMiss[start].missCount = 0u;
+	return &g_remoteMiss[start].missCount;
 }
 
 RemotePedEntry *FindExistingPed(uintptr_t pedKey)
@@ -702,6 +727,7 @@ void PedAttachLock::Shutdown()
 void PedAttachLock::ResetAll()
 {
 	memset(g_peds, 0, sizeof(g_peds));
+	memset(g_remoteMiss, 0, sizeof(g_remoteMiss));
 	g_activeCount  = 0u;
 	g_rescueCount  = 0u;
 	g_curFrameId   = UINT64_MAX;
@@ -816,8 +842,11 @@ bool PedAttachLock::ResolveRemoteAttach(uint64_t frameId, uintptr_t targetRootKe
 	RemotePedEntry *boundPed = nullptr;
 	int32_t boundBone = -1;
 
+	const uintptr_t missKey = (g_curRenderObj ? reinterpret_cast<uintptr_t>(g_curRenderObj) : targetRootKey) ^ (ioPedKey * 0x9E3779B9u);
+
 	// 1. Steady-state O(1) verification (works even across cull-reentry frames where hasPrevObj == false!).
 	if (ioPedKey != 0u && ioBoneIdx >= 0) {
+		uint8_t *missCnt = FindOrAllocRemoteMiss(missKey);
 		RemotePedEntry *pe = FindExistingPed(ioPedKey);
 		if (pe && pe->lastFrame == frameId && pe->rootFrame != targetRootKey &&
 		    static_cast<uint32_t>(ioBoneIdx) < pe->boneCount) {
@@ -830,16 +859,24 @@ bool PedAttachLock::ResolveRemoteAttach(uint64_t frameId, uintptr_t targetRootKe
 			const float ez = currPos[2] - (bn.pos[2] + rotOff[2]);
 			const float qd = fabsf(currQuat[0] * predQ[0] + currQuat[1] * predQ[1] +
 			                       currQuat[2] * predQ[2] + currQuat[3] * predQ[3]);
-			if (ex * ex + ey * ey + ez * ez < 2.5e-5f && qd > 0.9994f) {
+			if (ex * ex + ey * ey + ez * ez < 4.0e-4f && qd > 0.995f) {
+				boundPed  = pe;
+				boundBone = ioBoneIdx;
+				if (missCnt) *missCnt = 0u;
+			} else if (missCnt && ++(*missCnt) < 3u) {
 				boundPed  = pe;
 				boundBone = ioBoneIdx;
 			} else {
 				ioPedKey  = 0u;
 				ioBoneIdx = -1;
+				if (missCnt) *missCnt = 0u;
 			}
+		} else if (missCnt && ++(*missCnt) < 3u) {
+			// Keep lock across 1-2 frame remote ped culling / hiccup.
 		} else {
 			ioPedKey  = 0u;
 			ioBoneIdx = -1;
+			if (missCnt) *missCnt = 0u;
 		}
 	}
 
@@ -887,7 +924,7 @@ bool PedAttachLock::ResolveRemoteAttach(uint64_t frameId, uintptr_t targetRootKe
 							const float pe2 = ex * ex + ey * ey + ez * ez;
 							const float qd = fabsf(currQuat[0] * predQ[0] + currQuat[1] * predQ[1] +
 							                       currQuat[2] * predQ[2] + currQuat[3] * predQ[3]);
-							if (pe2 < 9.0e-6f && qd > 0.99994f) {
+							if (pe2 < 2.5e-5f && qd > 0.9994f) {
 								const float sc = pe2 + (1.0f - qd) * 0.1f + l2 * 1e-7f;
 								if (sc < bestScore) { bestScore = sc; bestPed = &pe; bestBone = static_cast<int32_t>(b); }
 							}
@@ -907,6 +944,8 @@ bool PedAttachLock::ResolveRemoteAttach(uint64_t frameId, uintptr_t targetRootKe
 			ioBoneIdx = static_cast<int16_t>(bestBone);
 			boundPed  = bestPed;
 			boundBone = bestBone;
+			if (uint8_t *mc = FindOrAllocRemoteMiss((g_curRenderObj ? reinterpret_cast<uintptr_t>(g_curRenderObj) : targetRootKey) ^ (bestPed->pedKey * 0x9E3779B9u)))
+				*mc = 0u;
 		}
 	}
 

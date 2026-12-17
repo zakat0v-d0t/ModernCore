@@ -1,4 +1,3 @@
-:: Copyright (c) 2026 Softik Inquisitor (@softik_inquisitor) - All Rights Reserved. Proprietary (see LICENSE).
 @echo off
 setlocal
 
@@ -49,5 +48,4 @@ link /nologo /DLL /LTCG /OPT:REF /OPT:ICF /INCREMENTAL:NO /OUT:"%OUT_ASI%" ^
 	/DELAYLOAD:dxgi.dll /DELAYLOAD:d3d11.dll /DELAYLOAD:D3DCOMPILER_47.dll /DELAYLOAD:WINHTTP.dll ^
 	delayimp.lib user32.lib gdi32.lib kernel32.lib advapi32.lib shell32.lib psapi.lib winmm.lib dxgi.lib d3d11.lib dxguid.lib d3dcompiler.lib winhttp.lib || exit /b 1
 
-copy /y "%OUT_ASI%" "build\ModernCore(tg @softik_inquisitor).asi" >nul || exit /b 1
 echo OK: "%OUT_ASI%"

@@ -1,4 +1,3 @@
-// Copyright (c) 2026 Softik Inquisitor (@softik_inquisitor) - All Rights Reserved. Proprietary. No copy/mod/redistribution/bundling/AI training (see LICENSE).
 #pragma once
 
 #include "local_live_pose.h"
@@ -82,11 +81,16 @@ private:
 		bool      wheelDelegated  = false;
 		uintptr_t delegatedKey          = 0;
 		uintptr_t attachedPedKey        = 0;
+		uintptr_t attachedVehRoot       = 0;
 		uint64_t  vehicleRootFrame      = 0;
 		int16_t   attachedBoneIdx       = -1;
 		int16_t   attachedRemoteBoneIdx = -1;
-		float     attachLocalPos[3]  = {};
-		float     attachLocalQuat[4] = { 0.0f, 0.0f, 0.0f, 1.0f };
+		uint8_t   attachMissCount       = 0;
+		uint8_t   vehMissCount          = 0;
+		float     attachLocalPos[3]     = {};
+		float     attachLocalQuat[4]    = { 0.0f, 0.0f, 0.0f, 1.0f };
+		float     vehLocalPos[3]        = {};
+		float     vehLocalQuat[4]       = { 0.0f, 0.0f, 0.0f, 1.0f };
 	};
 
 	static constexpr size_t   kTableSize = 16384u; // Power of 2, <20% load on dense scenes
@@ -113,8 +117,9 @@ private:
 	static constexpr uint32_t kMaxVehSnaps = 64u;
 	void     RecordVehSnap(rw::RwFrame *root, uint32_t mid, const float pos[3], const float quat[4],
 	                       bool hasPrev, const float prevPos[3], const float prevQuat[4], bool isLocal);
-	uint32_t ResolveVehicleAttach(uint64_t frameId, const float currPos[3], const float currQuat[4],
-	                              bool hasPrevObj, const float prevObjPos[3], const float prevObjQuat[4]);
+	uint32_t ResolveVehicleAttach(Entry &e, uint64_t frameId, const float currPos[3], const float currQuat[4],
+	                              bool hasPrevObj, const float prevObjPos[3], const float prevObjQuat[4],
+	                              bool &outIsLocalVeh);
 
 	std::vector<uintptr_t>           m_keys;  // Hot 4B/slot key array (16 keys/cache-line)
 	std::vector<Entry>               m_table;

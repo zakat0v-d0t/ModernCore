@@ -1,4 +1,3 @@
-// Copyright (c) 2026 Softik Inquisitor (@softik_inquisitor) - All Rights Reserved. Proprietary. No copy/mod/redistribution/bundling/AI training (see LICENSE).
 #include "arizona_sjlj_fast.h"
 
 #include "../core/config.h"
@@ -92,10 +91,19 @@ __forceinline void *FastTlsGet(DWORD slot)
 	return exp ? exp[slot - 64u] : nullptr;
 }
 
+static __forceinline void WriteFsDword(DWORD offset, DWORD val)
+{
+#if defined(__clang__)
+	__asm__ volatile("movl %0, %%fs:(%1)" : : "r"(val), "r"(offset) : "memory");
+#else
+	__writefsdword(offset, val);
+#endif
+}
+
 __forceinline void FastTlsSet(DWORD slot, void *val)
 {
 	if (slot < 64u) {
-		__writefsdword(0xE10u + slot * 4u, static_cast<DWORD>(reinterpret_cast<uintptr_t>(val)));
+		WriteFsDword(0xE10u + slot * 4u, static_cast<DWORD>(reinterpret_cast<uintptr_t>(val)));
 		return;
 	}
 	auto **exp = reinterpret_cast<void **>(static_cast<uintptr_t>(__readfsdword(0xF94u)));
@@ -105,7 +113,7 @@ __forceinline void FastTlsSet(DWORD slot, void *val)
 	}
 	const DWORD err = __readfsdword(0x34u);
 	TlsSetValue(slot, val);
-	__writefsdword(0x34u, err);
+	WriteFsDword(0x34u, err);
 }
 
 template <int I>

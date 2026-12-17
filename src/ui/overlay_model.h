@@ -1,4 +1,3 @@
-// Copyright (c) 2026 Softik Inquisitor (@softik_inquisitor) - All Rights Reserved. Proprietary. No copy/mod/redistribution/bundling/AI training (see LICENSE).
 #pragma once
 
 #include <stddef.h>
@@ -67,8 +66,6 @@ struct DrawerLayout {
 	UiRect    panelRect{};
 	UiRect    headerRect{};
 	UiRect    footerRect{};
-	float     socialSecY = 0.0f;
-	UiRect    socialRect[4]{}; // 0=Telegram, 1=YouTube, 2=TikTok, 3=Discord
 	RowLayout rows[kSettingCount]{};
 };
 
@@ -82,7 +79,6 @@ struct DrawerRenderState {
 	int32_t   hoverInfoRow        = -1;
 	int32_t   hoverInputRow       = -1;
 	int32_t   hoverSegIdx         = -1;
-	int32_t   hoverSocialIdx      = -1; // -1 none, 0..3 social button
 	int32_t   dragRow             = -1;
 	int32_t   editRow             = -1;
 	bool      editSelectAll       = false;

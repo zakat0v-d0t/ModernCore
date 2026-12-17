@@ -1,4 +1,3 @@
-// Copyright (c) 2026 Softik Inquisitor (@softik_inquisitor) - All Rights Reserved. Proprietary. No copy/mod/redistribution/bundling/AI training (see LICENSE).
 #include "d3d11_resources.h"
 #include "d3d11_cmd_stream.h"
 #include "d3d11_device9.h"

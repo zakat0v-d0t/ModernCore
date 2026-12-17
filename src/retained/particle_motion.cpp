@@ -1,4 +1,3 @@
-// Copyright (c) 2026 Softik Inquisitor (@softik_inquisitor) - All Rights Reserved. Proprietary. No copy/mod/redistribution/bundling/AI training (see LICENSE).
 #include "particle_motion.h"
 #include "motion_tracker.h"
 #include "ped_attach_lock.h"
@@ -41,6 +40,11 @@ inline void QuatRotVecPm(const float q[4], const float v[3], float out[3])
 	out[1] = v[1] + q[3] * ty + (q[2] * tx - q[0] * tz);
 	out[2] = v[2] + q[3] * tz + (q[0] * ty - q[1] * tx);
 }
+inline void QuatMulConjAPm(const float a[4], const float b[4], float out[4])
+{
+	const float ca[4] = { -a[0], -a[1], -a[2], a[3] };
+	QuatMulPm(ca, b, out);
+}
 } // namespace
 
 // -----------------------------------------------------------------------------
@@ -61,38 +65,112 @@ void MotionTracker::RecordVehSnap(rw::RwFrame *root, uint32_t mid, const float p
 	if (hasPrev) { memcpy(vs.prevPos, prevPos, 12u); memcpy(vs.prevQuat, prevQuat, 16u); }
 }
 
-uint32_t MotionTracker::ResolveVehicleAttach(uint64_t frameId, const float currPos[3], const float currQuat[4],
-                                             bool hasPrevObj, const float prevObjPos[3], const float prevObjQuat[4])
+uint32_t MotionTracker::ResolveVehicleAttach(Entry &e, uint64_t frameId, const float currPos[3], const float currQuat[4],
+                                             bool hasPrevObj, const float prevObjPos[3], const float prevObjQuat[4],
+                                             bool &outIsLocalVeh)
 {
-	if (!hasPrevObj || m_inResolveVehAttach) return 0u;
+	outIsLocalVeh = false;
+	if (m_inResolveVehAttach) return 0u;
 	struct Guard { bool &f; explicit Guard(bool &b) : f(b) { f = true; } ~Guard() { f = false; } } guard(m_inResolveVehAttach);
+
+	auto findVehSnap = [&](uintptr_t rootKey) -> const VehSnap * {
+		for (uint32_t i = 0u; i < m_vehSnapCnt; ++i)
+			if (reinterpret_cast<uintptr_t>(m_vehSnaps[i].root) == rootKey) return &m_vehSnaps[i];
+		return nullptr;
+	};
+	auto latchVehLock = [&](const VehSnap &v) -> uint32_t {
+		const float invQ[4] = { -v.quat[0], -v.quat[1], -v.quat[2], v.quat[3] };
+		const float relC[3] = { currPos[0] - v.pos[0], currPos[1] - v.pos[1], currPos[2] - v.pos[2] };
+		QuatRotVecPm(invQ, relC, e.vehLocalPos);
+		QuatMulConjAPm(v.quat, currQuat, e.vehLocalQuat);
+		e.attachedVehRoot = reinterpret_cast<uintptr_t>(v.root);
+		e.vehMissCount    = 0u;
+		outIsLocalVeh     = v.isLocal;
+		return v.mid;
+	};
+
+	// 1. Persistent RwFrame lock verification (works across cull-reentry & SIM_SPIKE frames where !hasPrevObj).
+	if (e.attachedVehRoot != 0u) {
+		const VehSnap *locked = findVehSnap(e.attachedVehRoot);
+		if (!locked) {
+			for (uint32_t i = 0u; i < m_prevVehSnapCnt; ++i) {
+				if (reinterpret_cast<uintptr_t>(m_prevVehSnaps[i].root) == e.attachedVehRoot && m_prevVehSnaps[i].root) {
+					float pad = 0.0f;
+					if (Entry *ve = FindOrAlloc(e.attachedVehRoot)) ve->vehicleRootFrame = frameId;
+					TrackFrame(m_prevVehSnaps[i].root, frameId, pad, 0, nullptr, true);
+					locked = findVehSnap(e.attachedVehRoot);
+					break;
+				}
+			}
+		}
+		if (locked && locked->mid != 0u) {
+			const float pdx = currPos[0] - locked->pos[0], pdy = currPos[1] - locked->pos[1], pdz = currPos[2] - locked->pos[2];
+			const float pd2 = pdx * pdx + pdy * pdy + pdz * pdz;
+			float vehStep2 = 0.0f;
+			if (locked->hasPrev) {
+				const float vdx = locked->pos[0] - locked->prevPos[0], vdy = locked->pos[1] - locked->prevPos[1], vdz = locked->pos[2] - locked->prevPos[2];
+				vehStep2 = vdx * vdx + vdy * vdy + vdz * vdz;
+			}
+			float rotOff[3]{}, predQ[4]{};
+			QuatRotVecPm(locked->quat, e.vehLocalPos, rotOff);
+			QuatMulPm(locked->quat, e.vehLocalQuat, predQ);
+			const float ex = currPos[0] - (locked->pos[0] + rotOff[0]);
+			const float ey = currPos[1] - (locked->pos[1] + rotOff[1]);
+			const float ez = currPos[2] - (locked->pos[2] + rotOff[2]);
+			const float err2 = ex * ex + ey * ey + ez * ez;
+			const float qd = fabsf(currQuat[0] * predQ[0] + currQuat[1] * predQ[1] + currQuat[2] * predQ[2] + currQuat[3] * predQ[3]);
+			const float keepErr2 = (vehStep2 * 0.25f > 0.25f) ? (vehStep2 * 0.25f) : 0.25f;
+			const float keepQd   = (vehStep2 > 4.0f) ? 0.90f : 0.95f;
+			if (err2 < keepErr2 && qd > keepQd) {
+				e.vehMissCount = 0u;
+				outIsLocalVeh  = locked->isLocal;
+				return locked->mid;
+			}
+			if (pd2 <= 144.0f && ++e.vehMissCount < 3u) {
+				outIsLocalVeh = locked->isLocal;
+				return locked->mid;
+			}
+			e.attachedVehRoot = 0u;
+			e.vehMissCount    = 0u;
+		} else if (++e.vehMissCount >= 3u) {
+			e.attachedVehRoot = 0u;
+			e.vehMissCount    = 0u;
+		}
+	}
+
+	if (!hasPrevObj) return 0u;
+
 	auto testVeh = [&](const VehSnap &v) -> bool {
 		if (v.mid == 0u || !v.hasPrev) return false;
 		const float dx = currPos[0] - v.pos[0], dy = currPos[1] - v.pos[1], dz = currPos[2] - v.pos[2];
-		if (dx * dx + dy * dy + dz * dz > 30.25f) return false; // <= 5.5 m from vehicle pivot
+		if (dx * dx + dy * dy + dz * dz > 64.0f) return false; // <= 8.0 m from vehicle pivot
 		const float vdx = v.pos[0] - v.prevPos[0], vdy = v.pos[1] - v.prevPos[1], vdz = v.pos[2] - v.prevPos[2];
+		const float vSpd2 = vdx * vdx + vdy * vdy + vdz * vdz;
 		const float vdot = fabsf(v.quat[0] * v.prevQuat[0] + v.quat[1] * v.prevQuat[1] + v.quat[2] * v.prevQuat[2] + v.quat[3] * v.prevQuat[3]);
-		if (vdx * vdx + vdy * vdy + vdz * vdz < 1e-6f && vdot > 0.999995f && !v.isLocal) return false;
+		if (vSpd2 < 1e-6f && vdot > 0.999995f && !v.isLocal) return false;
 		float dq[4]{}, rel[3] = { prevObjPos[0] - v.prevPos[0], prevObjPos[1] - v.prevPos[1], prevObjPos[2] - v.prevPos[2] }, rRel[3]{}, predQ[4]{};
 		QuatMulConjBPm(v.quat, v.prevQuat, dq);
 		QuatRotVecPm(dq, rel, rRel);
 		QuatMulPm(dq, prevObjQuat, predQ);
 		const float ex = currPos[0] - (v.pos[0] + rRel[0]), ey = currPos[1] - (v.pos[1] + rRel[1]), ez = currPos[2] - (v.pos[2] + rRel[2]);
 		const float qd = fabsf(currQuat[0] * predQ[0] + currQuat[1] * predQ[1] + currQuat[2] * predQ[2] + currQuat[3] * predQ[3]);
-		// Match 6-DOF rigid transform with 20 cm / 10 deg tolerance for SA-MP AttachObjectToVehicle (plate frames, spoilers, neon bars).
-		return (ex * ex + ey * ey + ez * ez < 0.04f) && (qd > 0.985f);
+		float posTol2 = vSpd2 * 0.08f;
+		if (posTol2 < 0.0625f) posTol2 = 0.0625f;
+		else if (posTol2 > 4.0f) posTol2 = 4.0f;
+		const float qdTol = (vSpd2 > 4.0f) ? 0.96f : 0.985f;
+		return (ex * ex + ey * ey + ez * ez < posTol2) && (qd > qdTol);
 	};
 	for (uint32_t i = 0u; i < m_vehSnapCnt; ++i)
-		if (m_vehSnaps[i].isLocal && testVeh(m_vehSnaps[i])) return m_vehSnaps[i].mid;
+		if (m_vehSnaps[i].isLocal && testVeh(m_vehSnaps[i])) return latchVehLock(m_vehSnaps[i]);
 	for (uint32_t i = 0u; i < m_vehSnapCnt; ++i)
-		if (!m_vehSnaps[i].isLocal && testVeh(m_vehSnaps[i])) return m_vehSnaps[i].mid;
+		if (!m_vehSnaps[i].isLocal && testVeh(m_vehSnaps[i])) return latchVehLock(m_vehSnaps[i]);
 	// Front-to-back render order: an attached plate/neon CObject on a car can render BEFORE that car's CVehicle::Render.
 	// Track the nearby car on-demand from m_prevVehSnaps so its current-frame mid is ready immediately!
 	for (uint32_t i = 0u; i < m_prevVehSnapCnt; ++i) {
 		const auto &pv = m_prevVehSnaps[i];
 		if (!pv.root) continue;
 		const float dx = currPos[0] - pv.pos[0], dy = currPos[1] - pv.pos[1], dz = currPos[2] - pv.pos[2];
-		if (dx * dx + dy * dy + dz * dz > 49.0f) continue;
+		if (dx * dx + dy * dy + dz * dz > 144.0f) continue; // <= 12.0 m pre-track radius for 80-140 m/s
 		bool already = false;
 		for (uint32_t j = 0u; j < m_vehSnapCnt; ++j) if (m_vehSnaps[j].root == pv.root) { already = true; break; }
 		if (already) continue;
@@ -101,12 +179,17 @@ uint32_t MotionTracker::ResolveVehicleAttach(uint64_t frameId, const float currP
 		if (Entry *ve = FindOrAlloc(reinterpret_cast<uintptr_t>(pv.root))) ve->vehicleRootFrame = frameId;
 		TrackFrame(pv.root, frameId, pad, 0, nullptr, true);
 		for (uint32_t j = before; j < m_vehSnapCnt; ++j)
-			if (testVeh(m_vehSnaps[j])) return m_vehSnaps[j].mid;
+			if (testVeh(m_vehSnaps[j])) return latchVehLock(m_vehSnaps[j]);
 	}
 	// Velocity-aligned fallback for SA-MP AttachObjectToVehicle (e.g. neon bars/spoilers) during 1-tick phase lag at high speed.
 	const float odx = currPos[0] - prevObjPos[0], ody = currPos[1] - prevObjPos[1], odz = currPos[2] - prevObjPos[2];
-	if (odx * odx + ody * ody + odz * odz > 4e-4f)
-		return FindNearestVehicleMotionIdByVelocity(currPos[0], currPos[1], currPos[2], odx, ody, odz, 20.25f);
+	if (odx * odx + ody * ody + odz * odz > 4e-4f) {
+		if (const uint32_t vehMid = FindNearestVehicleMotionIdByVelocity(currPos[0], currPos[1], currPos[2], odx, ody, odz, 64.0f)) {
+			for (uint32_t i = 0u; i < m_vehSnapCnt; ++i)
+				if (m_vehSnaps[i].mid == vehMid) return latchVehLock(m_vehSnaps[i]);
+			return vehMid;
+		}
+	}
 	return 0u;
 }
 
@@ -119,7 +202,7 @@ bool MotionTracker::IsFrameTrackedOrNearLocal(const rw::RwFrame *fr, const float
 	}
 	if (m_hasLocalVehPos) {
 		const float dx = pos[0] - m_localVehPos[0], dy = pos[1] - m_localVehPos[1], dz = pos[2] - m_localVehPos[2];
-		if (dx * dx + dy * dy + dz * dz <= 30.25f) return true; // <= 5.5 m of local vehicle (plate frames, spoilers)
+		if (dx * dx + dy * dy + dz * dz <= 64.0f) return true; // <= 8.0 m of local vehicle (plate frames, spoilers)
 	}
 	const uintptr_t key = reinterpret_cast<uintptr_t>(fr);
 	uint32_t h = static_cast<uint32_t>(key >> 4u);
@@ -142,7 +225,7 @@ uint32_t MotionTracker::FindNearestVehicleMotionId(float wx, float wy, float wz,
 		if (v.mid == 0u || v.mid >= m_deltas.size()) continue;
 		const float dx = wx - v.pos[0], dy = wy - v.pos[1], dz = wz - v.pos[2];
 		const float d2 = dx * dx + dy * dy + dz * dz;
-		const float lim = v.isLocal ? (maxDistSq > 30.25f ? maxDistSq : 30.25f) : bestD2;
+		const float lim = v.isLocal ? (maxDistSq > 64.0f ? maxDistSq : 64.0f) : bestD2;
 		if (d2 > lim) continue;
 		const auto &gd = m_deltas[v.mid];
 		const float spd2 = gd.negDeltaPos[0] * gd.negDeltaPos[0] + gd.negDeltaPos[1] * gd.negDeltaPos[1] + gd.negDeltaPos[2] * gd.negDeltaPos[2];
@@ -163,7 +246,7 @@ uint32_t MotionTracker::FindNearestVehicleMotionIdByVelocity(float wx, float wy,
 		if (v.mid == 0u || v.mid >= m_deltas.size()) continue;
 		const float rx = wx - v.pos[0], ry = wy - v.pos[1], rz = wz - v.pos[2];
 		const float d2 = rx * rx + ry * ry + rz * rz;
-		const float lim = v.isLocal ? (maxDistSq > 30.25f ? maxDistSq : 30.25f) : bestD2;
+		const float lim = v.isLocal ? (maxDistSq > 64.0f ? maxDistSq : 64.0f) : bestD2;
 		if (d2 > lim) continue;
 		const auto &gd = m_deltas[v.mid];
 		const float r[3] = { rx, ry, rz };

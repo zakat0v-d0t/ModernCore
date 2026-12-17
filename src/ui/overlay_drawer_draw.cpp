@@ -1,4 +1,3 @@
-// Copyright (c) 2026 Softik Inquisitor (@softik_inquisitor) - All Rights Reserved. Proprietary. No copy/mod/redistribution/bundling/AI training (see LICENSE).
 #include "overlay_renderer_internal.h"
 #include "../core/config.h"
 
@@ -38,45 +37,6 @@ float RoundBoxSdf(float px, float py, float cx, float cy, float hx, float hy, fl
 	const float my = (qy > 0.0f) ? qy : 0.0f;
 	const float in = (qx > qy) ? qx : qy;
 	return sqrtf(mx * mx + my * my) + ((in < 0.0f) ? in : 0.0f) - r;
-}
-
-bool SampleSocialIcon(int iconIdx, float u, float v)
-{
-	if (iconIdx == 0) {
-		const bool upper = PointInTri(u, v, 0.05f, 0.47f, 0.94f, 0.13f, 0.38f, 0.59f);
-		const bool lower = PointInTri(u, v, 0.48f, 0.65f, 0.94f, 0.13f, 0.76f, 0.87f);
-		const bool tail  = PointInTri(u, v, 0.37f, 0.58f, 0.52f, 0.67f, 0.42f, 0.85f);
-		const float dx = 0.83f - 0.37f, dy = 0.22f - 0.59f;
-		const float t = ((u - 0.37f) * dx + (v - 0.59f) * dy) / (dx * dx + dy * dy);
-		bool slit = false;
-		if (t >= 0.0f && t <= 1.0f) {
-			const float sx = 0.37f + t * dx - u, sy = 0.59f + t * dy - v;
-			slit = (sx * sx + sy * sy) < (0.024f * 0.024f);
-		}
-		return (upper || lower || tail) && !slit;
-	}
-	if (iconIdx == 1) {
-		const bool body = RoundBoxSdf(u, v, 0.50f, 0.50f, 0.45f, 0.32f, 0.13f) <= 0.0f;
-		const bool play = PointInTri(u, v, 0.40f, 0.34f, 0.40f, 0.66f, 0.67f, 0.50f);
-		return body && !play;
-	}
-	if (iconIdx == 2) {
-		const float dx = u - 0.39f, dy = v - 0.68f, r = sqrtf(dx * dx + dy * dy);
-		const bool loop = (r >= 0.105f && r <= 0.235f) && !(u > 0.47f && v < 0.66f);
-		const bool stem = (u >= 0.495f && u <= 0.625f && v >= 0.10f && v <= 0.68f);
-		const float fx = u - 0.83f, fy = v - 0.10f, fr = sqrtf(fx * fx + fy * fy);
-		const bool flag = (u >= 0.54f && u <= 0.86f && v >= 0.10f && v <= 0.40f && fr >= 0.175f && fr <= 0.305f);
-		return loop || stem || flag;
-	}
-	if (iconIdx == 3) {
-		const float t = (v < 0.18f) ? 0.0f : ((v > 0.82f) ? 1.0f : ((v - 0.18f) / 0.64f));
-		const bool outer = RoundBoxSdf(u, v, 0.50f, 0.51f, 0.34f + 0.10f * t, 0.33f, 0.14f) <= 0.0f;
-		const bool topDip = (fabsf(u - 0.50f) < 0.15f) && (v < 0.235f);
-		const bool botDip = (fabsf(u - 0.50f) < 0.17f) && (v > 0.745f);
-		const float e1x = u - 0.365f, e1y = v - 0.535f, e2x = u - 0.635f, e2y = v - 0.535f;
-		return outer && !topDip && !botDip && (e1x * e1x + e1y * e1y >= 0.088f * 0.088f) && (e2x * e2x + e2y * e2y >= 0.088f * 0.088f);
-	}
-	return false;
 }
 
 bool PointInStar5(float u, float v, float cx, float cy, float rOuter, float rotRad)
@@ -136,21 +96,6 @@ void SampleFlagRgb(int flagIdx, float u, float v, float &r, float &g, float &b)
 
 void BakeAtlasIconsAndFlags(std::vector<uint8_t> &atlasCpu)
 {
-	for (int icon = 0; icon < 4; ++icon) {
-		const uint32_t bx = kSocialIconAtlasX + static_cast<uint32_t>(icon) * kSocialIconStride;
-		for (uint32_t py = 0; py < kSocialIconSize; ++py) {
-			for (uint32_t px = 0; px < kSocialIconSize; ++px) {
-				uint32_t hits = 0u;
-				for (uint32_t sy = 0; sy < 4u; ++sy)
-					for (uint32_t sx = 0; sx < 4u; ++sx)
-						if (SampleSocialIcon(icon, (static_cast<float>(px) + (static_cast<float>(sx) + 0.5f) * 0.25f) / static_cast<float>(kSocialIconSize),
-						                     (static_cast<float>(py) + (static_cast<float>(sy) + 0.5f) * 0.25f) / static_cast<float>(kSocialIconSize))) ++hits;
-				const size_t idx = (static_cast<size_t>(kSocialIconAtlasY + py) * kAtlasW + (bx + px)) * 4u;
-				atlasCpu[idx + 0] = atlasCpu[idx + 1] = atlasCpu[idx + 2] = 255u;
-				atlasCpu[idx + 3] = static_cast<uint8_t>((hits * 255u + 8u) / 16u);
-			}
-		}
-	}
 	for (int fl = 0; fl < 3; ++fl) {
 		const uint32_t bx = kFlagAtlasX + static_cast<uint32_t>(fl) * kFlagStride;
 		for (uint32_t py = 0; py < kFlagH; ++py) {
@@ -529,41 +474,7 @@ void NativeUiRenderer::RenderDrawer(UINT sw, UINT sh, const TelemetrySnapshot &t
 		}
 	}
 
-	// ---------------- Social block: "ПОДПИШИСЬ НА АВТОРА" (Telegram / YouTube / TikTok + Discord)
-	{
-		const char *socHdr = PickLang(lang, "ПОДПИШИСЬ НА АВТОРА", "FOLLOW THE AUTHOR", "关注作者");
-		PushText(1, px + padX, lo.socialSecY + floorf(2.0f * scale), socHdr, ScaleAlpha(kColTextDim, alpha));
-
-		const char *socLbls[4] = {
-			"Telegram",
-			"YouTube",
-			"TikTok",
-			PickLang(lang, "Discord: баги и предложения", "Discord: bugs & suggestions", "Discord: 反馈与建议"),
-		};
-		static constexpr uint32_t kBrandCols[4] = { kColBrandTg, kColBrandYt, kColBrandTt, kColBrandDc };
-		const float iconSz = static_cast<float>(kSocialIconSize);
-		const float iconGap = floorf(7.0f * scale);
-
-		for (int32_t s = 0; s < 4; ++s) {
-			UiRect r = lo.socialRect[s];
-			r.x += slideX;
-			const bool hov = (st.hoverSocialIdx == s);
-			PushRect(r.x, r.y, r.w, r.h, ScaleAlpha(hov ? kColPillActiveBg : kColControlBg, alpha));
-			if (!hov) {
-				PushFlatBorder(*this, r.x, r.y, r.w, r.h, ScaleAlpha(kColControlEdge, alpha));
-			} else {
-				PushRect(r.x, r.y + r.h - 2.0f, r.w, 2.0f, ScaleAlpha(kBrandCols[s], alpha));
-			}
-			const float tw = MeasureText(1, socLbls[s]);
-			const float totalW = iconSz + iconGap + tw;
-			const float startX = floorf(r.x + (r.w - totalW) * 0.5f);
-			const float iconY  = floorf(r.y + (r.h - iconSz) * 0.5f);
-			PushSocialIcon(s, startX, iconY, iconSz, ScaleAlpha(hov ? kBrandCols[s] : kColTextPrimary, alpha));
-			PushText(1, startX + iconSz + iconGap, CenteredTextY(1, r.y, r.h),
-			         socLbls[s], ScaleAlpha(hov ? kColDarkInk : kColTextPrimary, alpha));
-		}
-		(void)t;
-	}
+	(void)t;
 
 	// ---------------- Architectural Inspector Wing on (i) hover
 	if (st.hoverInfoRow >= 0 && st.hoverInfoRow < kSettingCount && st.dragRow < 0) {

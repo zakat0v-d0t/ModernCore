@@ -1,4 +1,3 @@
-// Copyright (c) 2026 Softik Inquisitor (@softik_inquisitor) - All Rights Reserved. Proprietary. No copy/mod/redistribution/bundling/AI training (see LICENSE).
 #include "math_sse2.h"
 
 #include <immintrin.h>
@@ -462,7 +461,13 @@ int32_t __cdecl ProcessColModelsSphereTriLoop(const uint8_t *colData, const void
 	const int32_t spMinZ = static_cast<int32_t>(floorf((cz - r) * 128.0f)) - 1;
 	const int32_t spMaxZ = static_cast<int32_t>(ceilf ((cz + r) * 128.0f)) + 1;
 
-	auto testTriWithAabb = [&](const ColTriangle &tri) [[msvc::forceinline]] -> bool {
+#if defined(__clang__)
+#define MC_LAMBDA_FORCEINLINE
+#else
+#define MC_LAMBDA_FORCEINLINE [[msvc::forceinline]]
+#endif
+
+	auto testTriWithAabb = [&](const ColTriangle &tri) MC_LAMBDA_FORCEINLINE -> bool {
 		const CompressedVec &va = verts[tri.a], &vb = verts[tri.b], &vc = verts[tri.c];
 		if ((va.x < spMinX && vb.x < spMinX && vc.x < spMinX) || (va.x > spMaxX && vb.x > spMaxX && vc.x > spMaxX) ||
 		    (va.y < spMinY && vb.y < spMinY && vc.y < spMinY) || (va.y > spMaxY && vb.y > spMaxY && vc.y > spMaxY) ||
@@ -471,7 +476,7 @@ int32_t __cdecl ProcessColModelsSphereTriLoop(const uint8_t *colData, const void
 		return TestSphereTriVertsInline(cx, cy, cz, r2, verts, &tri);
 	};
 
-	auto testTriRange = [&](int32_t first, int32_t lastIncl) [[msvc::forceinline]] {
+	auto testTriRange = [&](int32_t first, int32_t lastIncl) MC_LAMBDA_FORCEINLINE {
 		int32_t ti = first;
 		if (soa) {
 			while (ti <= lastIncl && (ti & 3) != 0) {

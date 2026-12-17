@@ -1,4 +1,3 @@
-// Copyright (c) 2026 Softik Inquisitor (@softik_inquisitor) - All Rights Reserved. Proprietary. No copy/mod/redistribution/bundling/AI training (see LICENSE).
 #include "overlay_controller.h"
 #include "overlay_model.h"
 #include "../core/config.h"
@@ -13,7 +12,6 @@
 
 #include <atomic>
 #include <math.h>
-#include <shellapi.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -22,14 +20,6 @@
 namespace mc::ui {
 
 namespace {
-
-static constexpr const char kTgUrl[] = "https://t.me/softik_inquisitor";
-static constexpr const char *const kSocialUrls[4] = {
-	"https://t.me/softik_inquisitor",
-	"https://www.youtube.com/@softikq",
-	"https://www.tiktok.com/@softik_inquisitor",
-	"https://discord.gg/jhhMMRGEu",
-};
 
 using D3DCursorVisFn = bool (*)();
 
@@ -55,9 +45,6 @@ uint8_t                g_orig53F417[5]     = {};
 uint8_t                g_orig53F41F[4]     = {};
 uint8_t                g_orig6194A0[1]     = {};
 
-std::atomic<int32_t>   g_hudTgX0{ 0 }, g_hudTgY0{ 0 }, g_hudTgX1{ 0 }, g_hudTgY1{ 0 }, g_hudTgSw{ 0 }, g_hudTgSh{ 0 };
-std::atomic<bool>      g_hudTgHovered{ false };
-std::atomic<ULONGLONG> g_lastTgOpenMs{ 0 };
 std::atomic<bool>      g_debugHud{ false };
 
 void PublishState()
@@ -153,9 +140,7 @@ HCURSOR PickMenuCursor()
 		return s_ibeam;
 	if (g_st.hoverInputRow >= 0)
 		return s_ibeam;
-	if (g_st.dragRow >= 0 || g_st.hoverInfoRow >= 0 || g_st.hoverSocialIdx >= 0 || g_st.hoverRow >= 0)
-		return s_hand;
-	if (g_hudTgHovered.load(std::memory_order_relaxed))
+	if (g_st.dragRow >= 0 || g_st.hoverInfoRow >= 0 || g_st.hoverRow >= 0)
 		return s_hand;
 	return s_arrow;
 }
@@ -266,21 +251,6 @@ bool IsLocalPlayerSpawned()
 	} __except (EXCEPTION_EXECUTE_HANDLER) { return false; }
 }
 
-void TryOpenUrl(const char *url)
-{
-	if (!url || !url[0]) return;
-	const ULONGLONG now  = GetTickCount64();
-	const ULONGLONG prev = g_lastTgOpenMs.load(std::memory_order_relaxed);
-	if (prev != 0u && (now - prev) < 600u) return;
-	g_lastTgOpenMs.store(now, std::memory_order_relaxed);
-	ShellExecuteA(nullptr, "open", url, nullptr, nullptr, SW_SHOWNORMAL);
-}
-
-void TryOpenTgUrl()
-{
-	TryOpenUrl(kTgUrl);
-}
-
 bool MapClientToSwap(HWND hwnd, int32_t cx, int32_t cy, float &outX, float &outY, uint32_t &outSw, uint32_t &outSh)
 {
 	RECT rc{};
@@ -305,29 +275,6 @@ bool BuildCurrentLayout(uint32_t sw, uint32_t sh, DrawerLayout &lo)
 	const bool hasLbl = GetOverlayLabelWidths(lblW, sw, sh);
 	ComputeDrawerLayout(sw, sh, lo, hasLbl ? lblW : nullptr);
 	return true;
-}
-
-bool HitTestHudTg(HWND hwnd, int32_t cx, int32_t cy)
-{
-	if (!UiIsHudVisible() && !g_debugHud.load(std::memory_order_relaxed)) return false;
-	const int32_t x0 = g_hudTgX0.load(std::memory_order_relaxed);
-	const int32_t y0 = g_hudTgY0.load(std::memory_order_relaxed);
-	const int32_t x1 = g_hudTgX1.load(std::memory_order_relaxed);
-	const int32_t y1 = g_hudTgY1.load(std::memory_order_relaxed);
-	const int32_t sw = g_hudTgSw.load(std::memory_order_relaxed);
-	const int32_t sh = g_hudTgSh.load(std::memory_order_relaxed);
-	if (x1 <= x0 || y1 <= y0 || sw <= 0 || sh <= 0) return false;
-	int32_t mx = cx, my = cy;
-	RECT rc{};
-	if (hwnd && GetClientRect(hwnd, &rc)) {
-		const int32_t cw = rc.right - rc.left;
-		const int32_t ch = rc.bottom - rc.top;
-		if (cw > 0 && ch > 0 && (cw != sw || ch != sh)) {
-			mx = static_cast<int32_t>((static_cast<int64_t>(cx) * sw) / cw);
-			my = static_cast<int32_t>((static_cast<int64_t>(cy) * sh) / ch);
-		}
-	}
-	return mx >= (x0 - 4) && mx <= (x1 + 4) && my >= (y0 - 5) && my <= (y1 + 8);
 }
 
 void CommitActiveEdit(bool saveNow)
@@ -396,7 +343,6 @@ void SetMenuOpen(bool open)
 		g_st.hoverInfoRow   = -1;
 		g_st.hoverInputRow  = -1;
 		g_st.hoverSegIdx    = -1;
-		g_st.hoverSocialIdx = -1;
 		g_st.resetConfirmUntilMs = 0u;
 	} else {
 		// Seed mouse position immediately so hover state is crisp on the very first frame.
@@ -423,13 +369,6 @@ void UpdateHoverAt(const DrawerLayout &lo, float mx, float my)
 	g_st.hoverInfoRow   = -1;
 	g_st.hoverInputRow  = -1;
 	g_st.hoverSegIdx    = -1;
-	g_st.hoverSocialIdx = -1;
-	for (int32_t s = 0; s < 4; ++s) {
-		if (lo.socialRect[s].Contains(mx, my)) {
-			g_st.hoverSocialIdx = s;
-			return;
-		}
-	}
 
 	for (int32_t i = 0; i < kSettingCount; ++i) {
 		const RowLayout &rl = lo.rows[i];
@@ -486,7 +425,6 @@ bool HandleMenuMouseMsg(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
 	if (!BuildCurrentLayout(sw, sh, lo)) return true;
 
 	if (msg == WM_MOUSEMOVE) {
-		g_hudTgHovered.store(HitTestHudTg(hwnd, GET_X_LPARAM(lp), GET_Y_LPARAM(lp)), std::memory_order_relaxed);
 		UpdateHoverAt(lo, mx, my);
 		if (g_st.dragRow >= 0) {
 			ApplySliderAtX(g_st.dragRow, lo, mx, false);
@@ -498,16 +436,6 @@ bool HandleMenuMouseMsg(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
 
 	if (msg == WM_LBUTTONDOWN || msg == WM_LBUTTONDBLCLK) {
 		UpdateHoverAt(lo, mx, my);
-		if (HitTestHudTg(hwnd, GET_X_LPARAM(lp), GET_Y_LPARAM(lp))) {
-			TryOpenTgUrl();
-			return true;
-		}
-		for (int32_t s = 0; s < 4; ++s) {
-			if (lo.socialRect[s].Contains(mx, my)) {
-				TryOpenUrl(kSocialUrls[s]);
-				return true;
-			}
-		}
 		if (!lo.panelRect.Contains(mx, my)) {
 			if (g_st.bindingKey) {
 				g_st.bindingKey = false;
@@ -748,17 +676,6 @@ bool FilterQueuedInputMessage(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
 	if (msg >= WM_MOUSEFIRST && msg <= WM_MOUSELAST) {
 		if (UiIsMenuOpen())
 			return HandleMenuMouseMsg(hwnd, msg, wp, lp);
-		if (msg == WM_MOUSEMOVE) {
-			const bool hit = (UiIsHudVisible() || g_debugHud.load(std::memory_order_relaxed)) &&
-			                 HitTestHudTg(hwnd, GET_X_LPARAM(lp), GET_Y_LPARAM(lp));
-			g_hudTgHovered.store(hit && IsCursorVisibleNow(), std::memory_order_relaxed);
-		} else if (msg == WM_LBUTTONDOWN) {
-			if ((UiIsHudVisible() || g_debugHud.load(std::memory_order_relaxed)) &&
-			    HitTestHudTg(hwnd, GET_X_LPARAM(lp), GET_Y_LPARAM(lp)) && IsCursorVisibleNow()) {
-				TryOpenTgUrl();
-				return true;
-			}
-		}
 	}
 	return false;
 }
@@ -828,7 +745,7 @@ void TickOverlayController()
 					g_welcomeSent = true;
 					char wmsg[256]{};
 					_snprintf_s(wmsg, sizeof(wmsg), _TRUNCATE,
-					            "{FF6EC7}<ModernCore 1.3 beta unstable> {FFFFFF}by {FF6EC7}Softik Inquisitor {FFFFFF}loaded! %s | /mc | tg: @softik_inquisitor",
+					            "{FF6EC7}<ModernCore 1.3 beta unstable> {FFFFFF}loaded! %s | /mc",
 					            g_cfg.hudToggleKeyName);
 					SendSampChatInfo(wmsg);
 				}
@@ -865,24 +782,6 @@ void TickOverlayController()
 		}
 		s_f9Down         = nowF9;
 		g_f12PollWasDown = nowF12;
-
-		// Poll HUD Telegram link hover & click while menu is closed.
-		if (!UiIsMenuOpen()) {
-			static bool s_lbtnDown = false;
-			const int primBtn = GetSystemMetrics(SM_SWAPBUTTON) ? VK_RBUTTON : VK_LBUTTON;
-			const bool nowLbtn = (GetAsyncKeyState(primBtn) & 0x8000) != 0;
-			const HWND hwnd = (g_gameHwnd && IsWindow(g_gameHwnd)) ? g_gameHwnd : GetForegroundWindow();
-			bool tgHov = false;
-			if (fgOk && hwnd && IsCursorVisibleNow()) {
-				POINT pt{};
-				if (GetCursorPos(&pt) && ScreenToClient(hwnd, &pt))
-					tgHov = HitTestHudTg(hwnd, pt.x, pt.y);
-			}
-			g_hudTgHovered.store(tgHov, std::memory_order_relaxed);
-			if (tgHov && nowLbtn && !s_lbtnDown)
-				TryOpenTgUrl();
-			s_lbtnDown = nowLbtn;
-		}
 	}
 
 	ApplyMenuCursorLock(UiIsMenuOpen());
@@ -897,7 +796,6 @@ void ShutdownOverlayController()
 	ApplyMenuCursorLock(false);
 	g_gameHwnd          = nullptr;
 	g_extD3dCursorVisFn = nullptr;
-	g_hudTgHovered.store(false, std::memory_order_relaxed);
 	g_st = DrawerRenderState{};
 	UiSetMenuOpen(false);
 	UiSetHudVisible(false);
@@ -933,11 +831,6 @@ bool HandleOverlayWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam)
 			SetCursor(nullptr);
 			return true;
 		}
-		if (g_hudTgHovered.load(std::memory_order_relaxed) && IsCursorVisibleNow()) {
-			static HCURSOR s_hand = LoadCursorA(nullptr, IDC_HAND);
-			SetCursor(s_hand);
-			return true;
-		}
 		return false;
 	}
 
@@ -946,21 +839,6 @@ bool HandleOverlayWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam)
 		return FilterQueuedInputMessage(hwnd, msg, wParam, lParam);
 	}
 	return false;
-}
-
-void SetHudTgLinkRect(int32_t x0, int32_t y0, int32_t x1, int32_t y1, int32_t sw, int32_t sh)
-{
-	g_hudTgX0.store(x0, std::memory_order_relaxed);
-	g_hudTgY0.store(y0, std::memory_order_relaxed);
-	g_hudTgX1.store(x1, std::memory_order_relaxed);
-	g_hudTgY1.store(y1, std::memory_order_relaxed);
-	g_hudTgSw.store(sw, std::memory_order_relaxed);
-	g_hudTgSh.store(sh, std::memory_order_relaxed);
-}
-
-bool IsHudTgLinkHovered()
-{
-	return g_hudTgHovered.load(std::memory_order_relaxed);
 }
 
 bool UiIsDebugHud()

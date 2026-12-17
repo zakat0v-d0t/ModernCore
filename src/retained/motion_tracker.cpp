@@ -1,4 +1,3 @@
-// Copyright (c) 2026 Softik Inquisitor (@softik_inquisitor) - All Rights Reserved. Proprietary. No copy/mod/redistribution/bundling/AI training (see LICENSE).
 #include "motion_tracker.h"
 #include "local_live_pose.h"
 #include "ped_attach_lock.h"
@@ -423,7 +422,9 @@ uint32_t MotionTracker::TrackFrame(rw::RwFrame *targetFr, uint64_t frameId, floa
 	const bool isAnyVeh      = isLocalVeh || PedAttachLock::IsInVehicleRender() ||
 	                           (rootE && (rootE->vehicleRootFrame == frameId || rootE->vehicleRootFrame + 1u == frameId));
 	const bool isLocalAim    = m_localAiming && ((m_localPlayerRoot && frRoot == m_localPlayerRoot) || isLocalWeapon);
-	const bool forceLocalSlot = isLocalAim || isLocalWeapon || isLocalVeh || isVehOcc || (!isAnyVeh && e->attachedBoneIdx >= 0);
+	const bool forceLocalSlot = isLocalAim || isLocalWeapon || isLocalVeh || isVehOcc ||
+	                            (!isAnyVeh && e->attachedBoneIdx >= 0) ||
+	                            (m_localVehRoot && e->attachedVehRoot == reinterpret_cast<uintptr_t>(m_localVehRoot));
 
 	float m12[12]{};
 	if (precomputedLtm) {
@@ -468,7 +469,7 @@ uint32_t MotionTracker::TrackFrame(rw::RwFrame *targetFr, uint64_t frameId, floa
 		if (e->lastFrame == frameId) {
 			const float s2x = currPos[0] - e->pos[0], s2y = currPos[1] - e->pos[1], s2z = currPos[2] - e->pos[2];
 			if (s2x * s2x + s2y * s2y + s2z * s2z <= 1e-4f) { outDispPad = e->dispPad; return e->motionId; }
-			return (isAnyVeh || PedAttachLock::IsInCObjectRender()) ? FindNearestVehicleMotionId(currPos[0], currPos[1], currPos[2], 30.25f) : 0u;
+			return (isAnyVeh || PedAttachLock::IsInCObjectRender()) ? FindNearestVehicleMotionId(currPos[0], currPos[1], currPos[2], 64.0f) : 0u;
 		}
 	}
 
@@ -476,7 +477,11 @@ uint32_t MotionTracker::TrackFrame(rw::RwFrame *targetFr, uint64_t frameId, floa
 	int32_t boundBone = -1;
 	const bool hasCurrBones = (m_localBonesFrame == frameId && m_localBoneCnt > 0u);
 	const bool hasPrevBones = hasCurrBones && (m_prevLocalBonesFrame + 1u == frameId && m_prevLocalBoneCnt == m_localBoneCnt);
-	if (isAnyVeh) { e->attachedBoneIdx = -1; e->attachedPedKey = 0u; e->attachedRemoteBoneIdx = -1; }
+	if (isAnyVeh) {
+		e->attachedBoneIdx = -1; e->attachMissCount = 0u;
+		e->attachedPedKey = 0u; e->attachedRemoteBoneIdx = -1;
+		e->attachedVehRoot = 0u; e->vehMissCount = 0u;
+	}
 	if (isLocalWeapon && !reusedKey && hasCurrBones && m_localRHandIdx >= 0 && static_cast<uint32_t>(m_localRHandIdx) < m_localBoneCnt) {
 		boundBone = m_localRHandIdx;
 	} else if (!isAnyVeh && hasCurrBones) {
@@ -489,8 +494,15 @@ uint32_t MotionTracker::TrackFrame(rw::RwFrame *targetFr, uint64_t frameId, floa
 			const float ey = currPos[1] - (bn.pos[1] + rotOff[1]);
 			const float ez = currPos[2] - (bn.pos[2] + rotOff[2]);
 			const float qd = fabsf(currQuat[0] * predQ[0] + currQuat[1] * predQ[1] + currQuat[2] * predQ[2] + currQuat[3] * predQ[3]);
-			if (ex * ex + ey * ey + ez * ez < 2.5e-5f && qd > 0.9994f) boundBone = e->attachedBoneIdx;
-			else e->attachedBoneIdx = -1;
+			if (ex * ex + ey * ey + ez * ez < 4.0e-4f && qd > 0.995f) {
+				boundBone = e->attachedBoneIdx;
+				e->attachMissCount = 0u;
+			} else if (++e->attachMissCount < 3u) {
+				boundBone = e->attachedBoneIdx;
+			} else {
+				e->attachedBoneIdx = -1;
+				e->attachMissCount = 0u;
+			}
 		}
 		if (boundBone < 0 && hasPrevBones && e->lastFrame + 1u == frameId && e->flipped == flipped) {
 			const float rdx = currPos[0] - m_localBones[0].pos[0], rdy = currPos[1] - m_localBones[0].pos[1], rdz = currPos[2] - m_localBones[0].pos[2];
@@ -508,7 +520,7 @@ uint32_t MotionTracker::TrackFrame(rw::RwFrame *targetFr, uint64_t frameId, floa
 					const float ex = currPos[0] - (bc.pos[0] + rRel[0]), ey = currPos[1] - (bc.pos[1] + rRel[1]), ez = currPos[2] - (bc.pos[2] + rRel[2]);
 					const float pe2 = ex * ex + ey * ey + ez * ez;
 					const float qd = fabsf(currQuat[0] * predQ[0] + currQuat[1] * predQ[1] + currQuat[2] * predQ[2] + currQuat[3] * predQ[3]);
-					if (pe2 < 9.0e-6f && qd > 0.99994f) {
+					if (pe2 < 2.5e-5f && qd > 0.9994f) {
 						const float lx = currPos[0] - bc.pos[0], ly = currPos[1] - bc.pos[1], lz = currPos[2] - bc.pos[2];
 						const float l2 = lx * lx + ly * ly + lz * lz;
 						if (l2 > 1.5625f) continue;
@@ -523,6 +535,7 @@ uint32_t MotionTracker::TrackFrame(rw::RwFrame *targetFr, uint64_t frameId, floa
 					QuatRotVecMt(invQ, relC, e->attachLocalPos);
 					QuatMulConjAMt(bc.quat, currQuat, e->attachLocalQuat);
 					e->attachedBoneIdx = static_cast<int16_t>(bestB);
+					e->attachMissCount = 0u;
 					boundBone = bestB;
 				} else if (rdx * rdx + rdy * rdy + rdz * rdz < 2.25f) {
 					// Soft root-lock fallback for animated/bobbing/spinning local ped accessories (reject stationary rotating pickups!).
@@ -545,7 +558,9 @@ uint32_t MotionTracker::TrackFrame(rw::RwFrame *targetFr, uint64_t frameId, floa
 	if (!isLocalAttach && !isAnyVeh && !isLocalWeapon && !isLocalAim) {
 		const bool hasPrevObj = (e->lastFrame + 1u == frameId && e->flipped == flipped);
 		if (!m_inResolveVehAttach) {
-			if (const uint32_t vehMid = ResolveVehicleAttach(frameId, currPos, currQuat, hasPrevObj, e->pos, e->quat)) {
+			bool attachedToLocalVeh = false;
+			if (const uint32_t vehMid = ResolveVehicleAttach(*e, frameId, currPos, currQuat, hasPrevObj, e->pos, e->quat, attachedToLocalVeh)) {
+				if (attachedToLocalVeh) RecordLocalVehicleMotionId(vehMid);
 				e->pos[0] = currPos[0]; e->pos[1] = currPos[1]; e->pos[2] = currPos[2];
 				memcpy(e->quat, currQuat, sizeof(currQuat));
 				if (precomputedLtm) { memcpy(e->prevMat, m12, sizeof(m12)); e->hasMat = true; } else e->hasMat = false;

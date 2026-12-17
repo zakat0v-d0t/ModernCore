@@ -1,4 +1,3 @@
-// Copyright (c) 2026 Softik Inquisitor (@softik_inquisitor) - All Rights Reserved. Proprietary. No copy/mod/redistribution/bundling/AI training (see LICENSE).
 #include "overlay_model.h"
 #include "../core/config.h"
 #include "../core/log.h"
@@ -294,21 +293,6 @@ void ComputeDrawerLayout(uint32_t sw, uint32_t sh, DrawerLayout &out, const floa
 	const float innerW = panelW - out.padX * 2.0f;
 	const float infoSz = Sc(17.0f, s);
 	const float ctrlColW = Sc(204.0f, s);
-
-	// Bottom-anchored "Подпишись на автора" block with clean bottom margin (zero dividers, pure whitespace rhythm).
-	const float socBtnH = Sc(36.0f, s);
-	const float socGap  = Sc(8.0f, s);
-	const float socHdrH = Sc(26.0f, s);
-	const float socPadB = Sc(22.0f, s);
-	const float socBlockH = socHdrH + socBtnH + socGap + socBtnH + socPadB;
-	out.socialSecY = fsh - socBlockH;
-
-	const float row1Y = out.socialSecY + socHdrH;
-	const float colW  = floorf((innerW - socGap * 2.0f) / 3.0f);
-	out.socialRect[0] = { innerX, row1Y, colW, socBtnH };
-	out.socialRect[1] = { innerX + colW + socGap, row1Y, colW, socBtnH };
-	out.socialRect[2] = { innerX + (colW + socGap) * 2.0f, row1Y, innerW - (colW + socGap) * 2.0f, socBtnH };
-	out.socialRect[3] = { innerX, row1Y + socBtnH + socGap, innerW, socBtnH };
 
 	float curY = headerH + Sc(8.0f, s);
 	for (int32_t i = 0; i < kSettingCount; ++i) {

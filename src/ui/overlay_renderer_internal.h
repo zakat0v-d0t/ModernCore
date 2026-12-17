@@ -1,4 +1,3 @@
-// Copyright (c) 2026 Softik Inquisitor (@softik_inquisitor) - All Rights Reserved. Proprietary. No copy/mod/redistribution/bundling/AI training (see LICENSE).
 #pragma once
 
 #include "overlay_model.h"
@@ -20,22 +19,11 @@ constexpr uint32_t kMaxVerts    = 24576u;
 constexpr uint32_t kMaxHudVerts = 2048u;
 constexpr int      kFontCount   = 5;
 
-constexpr uint32_t kSocialIconAtlasX = 592u;
-constexpr uint32_t kSocialIconAtlasY = 0u;
-constexpr uint32_t kSocialIconSize   = 16u;
-constexpr uint32_t kSocialIconStride = 20u;
-
 constexpr uint32_t kFlagAtlasX  = 680u;
 constexpr uint32_t kFlagAtlasY  = 0u;
 constexpr uint32_t kFlagW       = 24u;
 constexpr uint32_t kFlagH       = 16u;
 constexpr uint32_t kFlagStride  = 28u;
-
-// Brand hover bar accents (ABGR)
-constexpr uint32_t kColBrandTg       = 0xFFEEAB2Au; // #2AABEE Telegram
-constexpr uint32_t kColBrandYt       = 0xFF3B3BFFu; // #FF3B3B YouTube
-constexpr uint32_t kColBrandTt       = 0xFFC76EFFu; // #FF6EC7 ModernCore / TikTok pink
-constexpr uint32_t kColBrandDc       = 0xFFF26558u; // #5865F2 Discord
 
 // Monochrome deep graphite + signature ModernCore pink (#FF6EC7) accent (ABGR: R low, A high).
 constexpr uint32_t kColPanelBg       = 0xFA100D0Du; // rgba(13, 13, 16, 250) solid matte graphite (zero bleed-through)
@@ -108,7 +96,6 @@ public:
 	void PushRoundBorder(float x, float y, float w, float h, float rad, float strokeW, uint32_t col);
 	void PushCircle(float cx, float cy, float r, uint32_t col);
 	void PushCircleBorder(float cx, float cy, float r, float strokeW, uint32_t col);
-	void PushSocialIcon(int32_t iconIdx, float x, float y, float sz, uint32_t col);
 	void PushFlagIcon(int32_t flagIdx, float x, float y, float w, float h, uint32_t col);
 
 	const GlyphMetric &GetGlyph(int fontIdx, wchar_t ch);
@@ -128,8 +115,7 @@ public:
 	float CapH(int i) const { return m_capH[i]; }
 
 private:
-	float PushBitmapHudLine(UINT sw, UINT sh, float bottomY, const char *line, uint32_t labelOverrideCol = 0u,
-	                        int tgLinkStart = -1, int tgLinkLen = 0, bool tgHovered = false);
+	float PushBitmapHudLine(UINT sw, UINT sh, float bottomY, const char *line, uint32_t labelOverrideCol = 0u);
 	void  RenderHud(UINT sw, UINT sh, const TelemetrySnapshot &t, bool debugHud);
 	void  RecordDrawCommands(ID3D11DeviceContext *target, ID3D11RenderTargetView *bbRtv,
 	                         ID3D11Buffer *vb, UINT sw, UINT sh, UINT drawVertCount) const;
@@ -169,7 +155,6 @@ private:
 	char                      m_hudDbgLine2[128] = {};
 	ULONGLONG                 m_lastHudTick      = 0u;
 	bool                      m_lastDebugHud     = false;
-	bool                      m_lastTgHovered    = false;
 	bool                      m_hudDbgHasErr     = false;
 	UINT                      m_vbCachedCount    = 0u;
 	UINT                      m_vbCacheSw        = 0u;

@@ -1,4 +1,5 @@
 build/
+.xwin/
 *.obj
 *.pdb
 *.ilk
