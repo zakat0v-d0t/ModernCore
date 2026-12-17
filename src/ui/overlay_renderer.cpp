@@ -589,9 +589,11 @@ void NativeUiRenderer::RenderHud(UINT sw, UINT sh, const TelemetrySnapshot &t, b
 		m_lastDebugHud = debugHud;
 
 		const float fps     = (t.renderFps > 0.0f) ? t.renderFps : 0.0f;
+		float low1          = (t.fps1PctLow > 0.0f) ? t.fps1PctLow : fps;
+		if (low1 > fps && fps > 0.0f) low1 = fps;
 		const float frameMs = (fps > 0.1f) ? (1000.0f / fps) : 0.0f;
 		int pos = _snprintf_s(m_hudLine, sizeof(m_hudLine), _TRUNCATE,
-		                      "%.0f FPS  %.1fMS  SIM %.0fHZ", fps, frameMs, t.simHz);
+		                      "%.0f FPS  1%% LOW %.0f  %.1fMS  SIM %.0fHZ", fps, low1, frameMs, t.simHz);
 		if (pos < 0) pos = static_cast<int>(strlen(m_hudLine));
 		const uint32_t pedHz = (mc::sim::IsSubtickEngineActive() && !mc::sim::IsSubtickDownsampleActive())
 			? mc::sim::GetSubtickTargetHz() : 0u;

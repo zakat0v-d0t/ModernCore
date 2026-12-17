@@ -146,9 +146,7 @@ void WriteIniUtf8(bool onlyIfMissing)
 			"; Write diagnostic log to ModernCore.log\r\n"
 			"LogEnabled=%u\r\n"
 			"\r\n"
-			"; Telemetry & auto-diagnostics (1 = on [default], 0 = completely off)\r\n"
-			"; Sends ONLY performance metrics, FPS stats & crash logs to fix bugs faster.\r\n"
-			"; No passwords, nicknames, tokens or personal data are ever collected or stored.\r\n"
+			"; Local diagnostics & telemetry flag (0 = off [default])\r\n"
 			"Telemetry=%u\r\n"
 			"\r\n"
 			"; Language: 0 = Russian (default), 1 = English, 2 = Chinese\r\n"
@@ -291,9 +289,7 @@ void WriteIniUtf8(bool onlyIfMissing)
 			"; Писать подробный лог работы в ModernCore.log\r\n"
 			"LogEnabled=%u\r\n"
 			"\r\n"
-			"; Телеметрия и авто-диагностика (1 = вкл [по умолчанию], 0 = полностью выкл)\r\n"
-			"; На сервер уходят исключительно логи производительности, FPS и краши, чтобы быстрее чинить баги.\r\n"
-			"; Никакие пароли, ники, токены и личные данные не собираются и не хранятся.\r\n"
+			"; Локальная диагностика и флаг телеметрии (0 = выкл [по умолчанию])\r\n"
 			"Telemetry=%u\r\n"
 			"\r\n"
 			"; Язык интерфейса: 0 = Русский (по умолчанию), 1 = English, 2 = 中文\r\n"
@@ -442,7 +438,7 @@ void LoadConfig()
 	g_cfg.enabled           = getBool("Enabled", 1);
 	g_cfg.allowTearing      = getBool("AllowTearing", 1);
 	g_cfg.asyncPresent      = getBool("AsyncPresent", 1);
-	g_cfg.borderless        = getBool("Borderless", 0);
+	g_cfg.borderless        = getBool("Borderless", 1);
 	g_cfg.exclusiveFullscreen = getBool("ExclusiveFullscreen", 0);
 	g_cfg.fontAtlas         = getBool("FontAtlas", 1);
 	g_cfg.d3dxGpuCopy       = getBool("D3dxGpuCopy", 1);
@@ -491,7 +487,7 @@ void LoadConfig()
 	}
 	g_cfg.autoDumpFrame     = static_cast<uint32_t>(GetPrivateProfileIntA("ModernCore", "AutoDumpFrame", 0, g_iniPath));
 	g_cfg.logEnabled        = getBool("LogEnabled", 1);
-	g_cfg.autoHitchReport   = getBool("AutoHitchReport", 1);
+	g_cfg.autoHitchReport   = getBool("AutoHitchReport", 0);
 	g_cfg.telemetry         = getBool("Telemetry", g_cfg.autoHitchReport ? 1 : 0);
 	g_cfg.autoHitchReport   = g_cfg.telemetry;
 	g_cfg.english           = getBool("English", 0);

@@ -123,6 +123,13 @@ HRESULT STDMETHODCALLTYPE D11VertexBuffer9::Unlock()
 				}
 			}
 		}
+		if (lSz < m_desc.Size && lSz <= 65536u) {
+			m_writtenLo = lOff;
+			m_writtenHi = lEnd;
+		} else {
+			m_writtenLo = 0xFFFFFFFFu;
+			m_writtenHi = 0u;
+		}
 	} else {
 		m_dev->RecordUploadBuffer(this, m_buf, lOff, m_cpuBuf.data() + lOff, lSz, false, false);
 		m_everUploaded = true;
@@ -156,16 +163,28 @@ void D11VertexBuffer9::FlushForDraw(FrameCmdBuffer &cmd, uint64_t fid, uint32_t 
 		return;
 	}
 
+	constexpr uint32_t kMaxGapFill  = 16384u;
+	constexpr uint32_t kMaxCoalesce = 65536u;
+
 	const bool overwriteHit = m_hasOverwrite && (needEnd > m_overStart) && (needStart < m_overEnd);
 	if (m_pendingDiscard || m_lastDiscardFrame != fid || m_gpuEnd <= m_gpuStart || overwriteHit) {
+		uint32_t upStart = needStart;
+		uint32_t upEnd   = needEnd;
+		if (!overwriteHit && m_writtenHi > m_writtenLo && m_writtenHi <= m_desc.Size &&
+		    needStart >= m_writtenLo && needEnd <= m_writtenHi && (m_writtenHi - m_writtenLo) <= kMaxCoalesce) {
+			upStart = m_writtenLo;
+			upEnd   = m_writtenHi;
+		}
 		Diag().dynFullUploads.fetch_add(1u, std::memory_order_relaxed);
-		if (emitUpload(needStart, needEnd - needStart, true)) {
+		if (emitUpload(upStart, upEnd - upStart, true)) {
 			m_lastDiscardFrame = fid;
 			m_pendingDiscard   = false;
 			m_hasOverwrite     = false;
 			m_cpuDirty         = false;
-			m_gpuStart         = needStart;
-			m_gpuEnd           = needEnd;
+			m_gpuStart         = upStart;
+			m_gpuEnd           = upEnd;
+			m_writtenLo        = 0xFFFFFFFFu;
+			m_writtenHi        = 0u;
 		}
 		return;
 	}
@@ -175,13 +194,19 @@ void D11VertexBuffer9::FlushForDraw(FrameCmdBuffer &cmd, uint64_t fid, uint32_t 
 		return;
 	}
 
-	constexpr uint32_t kMaxGapFill = 4096u;
 	if (needStart >= m_gpuEnd) {
 		if (needStart - m_gpuEnd <= kMaxGapFill) {
+			uint32_t upEnd = needEnd;
+			if (m_writtenHi > upEnd && m_writtenHi <= m_desc.Size &&
+			    needStart >= m_writtenLo && needEnd <= m_writtenHi && (m_writtenHi - m_gpuEnd) <= kMaxCoalesce) {
+				upEnd = m_writtenHi;
+			}
 			Diag().dynNoOverwrite.fetch_add(1u, std::memory_order_relaxed);
-			if (emitUpload(m_gpuEnd, needEnd - m_gpuEnd, false)) {
-				m_gpuEnd   = needEnd;
-				m_cpuDirty = false;
+			if (emitUpload(m_gpuEnd, upEnd - m_gpuEnd, false)) {
+				m_gpuEnd    = upEnd;
+				m_cpuDirty  = false;
+				m_writtenLo = 0xFFFFFFFFu;
+				m_writtenHi = 0u;
 			}
 		} else {
 			Diag().dynFullUploads.fetch_add(1u, std::memory_order_relaxed);
@@ -190,6 +215,8 @@ void D11VertexBuffer9::FlushForDraw(FrameCmdBuffer &cmd, uint64_t fid, uint32_t 
 				m_cpuDirty     = false;
 				m_gpuStart     = needStart;
 				m_gpuEnd       = needEnd;
+				m_writtenLo    = 0xFFFFFFFFu;
+				m_writtenHi    = 0u;
 			}
 		}
 		return;
@@ -344,6 +371,13 @@ HRESULT STDMETHODCALLTYPE D11IndexBuffer9::Unlock()
 				}
 			}
 		}
+		if (lSz < m_desc.Size && lSz <= 65536u) {
+			m_writtenLo = lOff;
+			m_writtenHi = lEnd;
+		} else {
+			m_writtenLo = 0xFFFFFFFFu;
+			m_writtenHi = 0u;
+		}
 	} else {
 		m_dev->RecordUploadBuffer(this, m_buf, lOff, m_cpuBuf.data() + lOff, lSz, false, false);
 		m_everUploaded = true;
@@ -379,16 +413,28 @@ void D11IndexBuffer9::FlushForDraw(FrameCmdBuffer &cmd, uint64_t fid, uint32_t n
 		return;
 	}
 
+	constexpr uint32_t kMaxGapFill  = 16384u;
+	constexpr uint32_t kMaxCoalesce = 65536u;
+
 	const bool overwriteHit = m_hasOverwrite && (needEnd > m_overStart) && (needStart < m_overEnd);
 	if (m_pendingDiscard || m_lastDiscardFrame != fid || m_gpuEnd <= m_gpuStart || overwriteHit) {
+		uint32_t upStart = needStart;
+		uint32_t upEnd   = needEnd;
+		if (!overwriteHit && m_writtenHi > m_writtenLo && m_writtenHi <= m_desc.Size &&
+		    needStart >= m_writtenLo && needEnd <= m_writtenHi && (m_writtenHi - m_writtenLo) <= kMaxCoalesce) {
+			upStart = m_writtenLo;
+			upEnd   = m_writtenHi;
+		}
 		Diag().dynFullUploads.fetch_add(1u, std::memory_order_relaxed);
-		if (emitUpload(needStart, needEnd - needStart, true)) {
+		if (emitUpload(upStart, upEnd - upStart, true)) {
 			m_lastDiscardFrame = fid;
 			m_pendingDiscard   = false;
 			m_hasOverwrite     = false;
 			m_cpuDirty         = false;
-			m_gpuStart         = needStart;
-			m_gpuEnd           = needEnd;
+			m_gpuStart         = upStart;
+			m_gpuEnd           = upEnd;
+			m_writtenLo        = 0xFFFFFFFFu;
+			m_writtenHi        = 0u;
 		}
 		return;
 	}
@@ -398,13 +444,19 @@ void D11IndexBuffer9::FlushForDraw(FrameCmdBuffer &cmd, uint64_t fid, uint32_t n
 		return;
 	}
 
-	constexpr uint32_t kMaxGapFill = 4096u;
 	if (needStart >= m_gpuEnd) {
 		if (needStart - m_gpuEnd <= kMaxGapFill) {
+			uint32_t upEnd = needEnd;
+			if (m_writtenHi > upEnd && m_writtenHi <= m_desc.Size &&
+			    needStart >= m_writtenLo && needEnd <= m_writtenHi && (m_writtenHi - m_gpuEnd) <= kMaxCoalesce) {
+				upEnd = m_writtenHi;
+			}
 			Diag().dynNoOverwrite.fetch_add(1u, std::memory_order_relaxed);
-			if (emitUpload(m_gpuEnd, needEnd - m_gpuEnd, false)) {
-				m_gpuEnd   = needEnd;
-				m_cpuDirty = false;
+			if (emitUpload(m_gpuEnd, upEnd - m_gpuEnd, false)) {
+				m_gpuEnd    = upEnd;
+				m_cpuDirty  = false;
+				m_writtenLo = 0xFFFFFFFFu;
+				m_writtenHi = 0u;
 			}
 		} else {
 			Diag().dynFullUploads.fetch_add(1u, std::memory_order_relaxed);
@@ -413,6 +465,8 @@ void D11IndexBuffer9::FlushForDraw(FrameCmdBuffer &cmd, uint64_t fid, uint32_t n
 				m_cpuDirty     = false;
 				m_gpuStart     = needStart;
 				m_gpuEnd       = needEnd;
+				m_writtenLo    = 0xFFFFFFFFu;
+				m_writtenHi    = 0u;
 			}
 		}
 		return;

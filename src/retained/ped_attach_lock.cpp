@@ -102,6 +102,7 @@ void *g_curRenderObj = nullptr;
 void *g_curWeapPed   = nullptr;
 int   g_inPedRender  = 0;
 bool  g_inVehRender  = false;
+thread_local ActiveObjectAttachHint g_tlsObjAttachHint{};
 
 uint64_t       g_curFrameId   = UINT64_MAX;
 uint32_t       g_activeCount  = 0u;
@@ -567,12 +568,55 @@ void SampleRemotePedsSeh(uint64_t frameId)
 	}
 }
 
+ActiveObjectAttachHint ExtractNativeAttachHint(void *obj)
+{
+	ActiveObjectAttachHint hint{};
+	if (!obj || reinterpret_cast<uintptr_t>(obj) < 0x10000u)
+		return hint;
+	__try {
+		const auto *objBytes = static_cast<const uint8_t *>(obj);
+		if (!IsReadableRange(objBytes + 0xFCu, sizeof(void *)))
+			return hint;
+		void *attachedTo = *reinterpret_cast<void *const *>(objBytes + 0xFCu);
+		if (!attachedTo || reinterpret_cast<uintptr_t>(attachedTo) < 0x10000u)
+			return hint;
+		const auto *parentBytes = static_cast<const uint8_t *>(attachedTo);
+		if (!IsReadableRange(parentBytes, 0x38u))
+			return hint;
+		const uint8_t entType = parentBytes[0x36u] & 7u;
+		if (entType != 2u && entType != 3u)
+			return hint;
+		const auto *rwObj = *reinterpret_cast<const rw::RwObject *const *>(parentBytes + 0x18u);
+		if (!rwObj || reinterpret_cast<uintptr_t>(rwObj) < 0x10000u ||
+		    !IsReadableRange(rwObj, sizeof(rw::RwObject)))
+			return hint;
+		auto *fr = static_cast<rw::RwFrame *>(rwObj->parent);
+		if (!fr || reinterpret_cast<uintptr_t>(fr) < 0x10000u ||
+		    !IsReadableRange(fr, sizeof(rw::RwFrame)))
+			return hint;
+		rw::RwFrame *root = fr;
+		if (fr->root && reinterpret_cast<uintptr_t>(fr->root) >= 0x10000u &&
+		    IsReadableRange(fr->root, sizeof(rw::RwFrame))) {
+			root = fr->root;
+		}
+		hint.parentEntity = attachedTo;
+		hint.parentRoot   = root;
+		hint.parentType   = entType;
+	} __except (EXCEPTION_EXECUTE_HANDLER) {
+		hint = ActiveObjectAttachHint{};
+	}
+	return hint;
+}
+
 void __fastcall hkCObjectRender(void *self, void *edx)
 {
 	void *prev = g_curRenderObj;
-	g_curRenderObj = self;
+	const ActiveObjectAttachHint prevHint = g_tlsObjAttachHint;
+	g_curRenderObj     = self;
+	g_tlsObjAttachHint = ExtractNativeAttachHint(self);
 	g_origCObjectRnd(self, edx);
-	g_curRenderObj = prev;
+	g_tlsObjAttachHint = prevHint;
+	g_curRenderObj     = prev;
 }
 
 void __fastcall hkCPedRenderWeapon(void *self, void *edx)
@@ -665,6 +709,13 @@ PedAttachLock &PedAttachLock::Instance()
 
 bool PedAttachLock::IsInCObjectRender()   { return g_curRenderObj != nullptr; }
 void *PedAttachLock::CurrentRenderObject(){ return g_curRenderObj; }
+bool PedAttachLock::GetActiveObjectAttachHint(ActiveObjectAttachHint &outHint)
+{
+	if (!g_tlsObjAttachHint.parentRoot || g_tlsObjAttachHint.parentType == 0u)
+		return false;
+	outHint = g_tlsObjAttachHint;
+	return true;
+}
 bool PedAttachLock::IsInPedRender()       { return g_inPedRender > 0; }
 bool PedAttachLock::IsInPedWeaponRender() { return g_curWeapPed != nullptr; }
 bool PedAttachLock::IsInLocalWeaponRender()
@@ -720,6 +771,7 @@ void PedAttachLock::Shutdown()
 	if (g_pedChained)   { PatchBytes(gta::kCPedRender, nullptr, g_savedPedE9, 5); g_pedChained = false; }
 	if (g_postPedsHooked) { PatchBytes(gta::kIdleProcessPedsAfterPreRenderCall, nullptr, g_savedPostCall, 5); g_postPedsHooked = false; }
 	g_origPostPeds = nullptr; g_curRenderObj = nullptr; g_curWeapPed = nullptr; g_inPedRender = 0; g_inVehRender = false;
+	g_tlsObjAttachHint = ActiveObjectAttachHint{};
 	g_dev = nullptr; g_installed = false;
 	ResetAll();
 }
@@ -842,10 +894,77 @@ bool PedAttachLock::ResolveRemoteAttach(uint64_t frameId, uintptr_t targetRootKe
 	RemotePedEntry *boundPed = nullptr;
 	int32_t boundBone = -1;
 
+	ActiveObjectAttachHint attachHint{};
+	const bool hasPedHint = PedAttachLock::GetActiveObjectAttachHint(attachHint) &&
+	                        attachHint.parentType == 3u && attachHint.parentEntity != nullptr;
+	if (hasPedHint) {
+		RemotePedEntry *hintPed = FindExistingPed(reinterpret_cast<uintptr_t>(attachHint.parentEntity));
+		if (!hintPed || hintPed->lastFrame != frameId || hintPed->rootFrame == targetRootKey || hintPed->boneCount == 0u)
+			return false;
+		if (ioPedKey == hintPed->pedKey && ioBoneIdx >= 0 && static_cast<uint32_t>(ioBoneIdx) < hintPed->boneCount) {
+			const BonePose &bn = hintPed->currBones[ioBoneIdx];
+			float rotOff[3]{}, predQ[4]{};
+			QuatRotVec(bn.quat, ioLocalPos, rotOff);
+			QuatMul(bn.quat, ioLocalQuat, predQ);
+			const float ex = currPos[0] - (bn.pos[0] + rotOff[0]);
+			const float ey = currPos[1] - (bn.pos[1] + rotOff[1]);
+			const float ez = currPos[2] - (bn.pos[2] + rotOff[2]);
+			const float qd = fabsf(currQuat[0] * predQ[0] + currQuat[1] * predQ[1] +
+			                       currQuat[2] * predQ[2] + currQuat[3] * predQ[3]);
+			if (ex * ex + ey * ey + ez * ez < 4.0e-4f && qd > 0.995f) {
+				boundPed  = hintPed;
+				boundBone = ioBoneIdx;
+			}
+		}
+		if (!boundPed && hasPrevObj && hintPed->hasPrev) {
+			int32_t bestBone = -1;
+			float bestScore = 1e30f;
+			for (uint32_t b = 0; b < hintPed->boneCount; ++b) {
+				if (!hintPed->rawValid[b]) continue;
+				const BonePose &bc = hintPed->currBones[b];
+				const BonePose &bp = hintPed->prevBones[b];
+				if (bc.flipped != bp.flipped) continue;
+				const float lx = currPos[0] - bc.pos[0], ly = currPos[1] - bc.pos[1], lz = currPos[2] - bc.pos[2];
+				const float l2 = lx * lx + ly * ly + lz * lz;
+				if (l2 > 1.5625f) continue;
+				float dq[4]{}, rRel[3]{}, predQ[4]{};
+				const float rel[3] = { prevObjPos[0] - bp.pos[0], prevObjPos[1] - bp.pos[1], prevObjPos[2] - bp.pos[2] };
+				QuatMulConjB(bc.quat, bp.quat, dq);
+				QuatRotVec(dq, rel, rRel);
+				QuatMul(dq, prevObjQuat, predQ);
+				const float ex = currPos[0] - (bc.pos[0] + rRel[0]);
+				const float ey = currPos[1] - (bc.pos[1] + rRel[1]);
+				const float ez = currPos[2] - (bc.pos[2] + rRel[2]);
+				const float pe2 = ex * ex + ey * ey + ez * ez;
+				const float qd = fabsf(currQuat[0] * predQ[0] + currQuat[1] * predQ[1] +
+				                       currQuat[2] * predQ[2] + currQuat[3] * predQ[3]);
+				if (pe2 < 2.5e-5f && qd > 0.9994f) {
+					const float sc = pe2 + (1.0f - qd) * 0.1f + l2 * 1e-7f;
+					if (sc < bestScore) { bestScore = sc; bestBone = static_cast<int32_t>(b); }
+				}
+			}
+			if (bestBone >= 0) {
+				boundPed  = hintPed;
+				boundBone = bestBone;
+			}
+		}
+		if (!boundPed) {
+			boundPed  = hintPed;
+			boundBone = 0;
+		}
+		const BonePose &bc = boundPed->currBones[boundBone];
+		const float invQ[4] = { -bc.quat[0], -bc.quat[1], -bc.quat[2], bc.quat[3] };
+		const float relC[3] = { currPos[0] - bc.pos[0], currPos[1] - bc.pos[1], currPos[2] - bc.pos[2] };
+		QuatRotVec(invQ, relC, ioLocalPos);
+		QuatMulConjA(bc.quat, currQuat, ioLocalQuat);
+		ioPedKey  = boundPed->pedKey;
+		ioBoneIdx = static_cast<int16_t>(boundBone);
+	}
+
 	const uintptr_t missKey = (g_curRenderObj ? reinterpret_cast<uintptr_t>(g_curRenderObj) : targetRootKey) ^ (ioPedKey * 0x9E3779B9u);
 
 	// 1. Steady-state O(1) verification (works even across cull-reentry frames where hasPrevObj == false!).
-	if (ioPedKey != 0u && ioBoneIdx >= 0) {
+	if (!boundPed && ioPedKey != 0u && ioBoneIdx >= 0) {
 		uint8_t *missCnt = FindOrAllocRemoteMiss(missKey);
 		RemotePedEntry *pe = FindExistingPed(ioPedKey);
 		if (pe && pe->lastFrame == frameId && pe->rootFrame != targetRootKey &&

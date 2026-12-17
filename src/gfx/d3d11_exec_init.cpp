@@ -33,6 +33,20 @@ ID3D11Buffer *CreateDynCB(ID3D11Device *dev, UINT bytes)
 	return b;
 }
 
+bool ContainsAsciiCI(const wchar_t *hay, const wchar_t *needle)
+{
+	if (!hay || !needle || !*needle) return false;
+	auto lower = [](wchar_t c) -> wchar_t {
+		return (c >= L'A' && c <= L'Z') ? static_cast<wchar_t>(c + (L'a' - L'A')) : c;
+	};
+	for (const wchar_t *h = hay; *h; ++h) {
+		const wchar_t *a = h, *b = needle;
+		while (*a && *b && lower(*a) == lower(*b)) { ++a; ++b; }
+		if (!*b) return true;
+	}
+	return false;
+}
+
 bool DetectVirtualWddmGpu(ID3D11Device *dev, uint32_t &outVid, uint32_t &outVramMb, bool &outHybrid)
 {
 	IDXGIDevice *dd = nullptr; IDXGIAdapter *ad = nullptr; bool virt = false; outVid = 0u; outVramMb = 0u; outHybrid = false;
@@ -40,14 +54,32 @@ bool DetectVirtualWddmGpu(ID3D11Device *dev, uint32_t &outVid, uint32_t &outVram
 		if (SUCCEEDED(dd->GetAdapter(&ad)) && ad) {
 			DXGI_ADAPTER_DESC d{};
 			if (SUCCEEDED(ad->GetDesc(&d))) {
-				outVid = static_cast<uint32_t>(d.VendorId); outVramMb = static_cast<uint32_t>(d.DedicatedVideoMemory >> 20u);
+				const uint32_t rawVid = static_cast<uint32_t>(d.VendorId);
+				outVid = rawVid; outVramMb = static_cast<uint32_t>(d.DedicatedVideoMemory >> 20u);
 				virt = (d.VendorId == 0x1414u || d.VendorId == 0x1AB8u || d.VendorId == 0x5404C42u ||
 				        d.VendorId == 0x15ADu || d.VendorId == 0x80EEu || wcsstr(d.Description, L"Parallels") ||
 				        wcsstr(d.Description, L"VMware") || wcsstr(d.Description, L"VirtualBox") || wcsstr(d.Description, L"Basic Render"));
+				if (!virt) {
+					if (ContainsAsciiCI(d.Description, L"NVIDIA") || ContainsAsciiCI(d.Description, L"GeForce") ||
+					    ContainsAsciiCI(d.Description, L"RTX") || ContainsAsciiCI(d.Description, L"GTX") ||
+					    ContainsAsciiCI(d.Description, L"Quadro")) {
+						outVid = 0x10DEu;
+					} else if (ContainsAsciiCI(d.Description, L"Radeon")) {
+						outVid = 0x1002u;
+					} else if (ContainsAsciiCI(d.Description, L"Intel") || ContainsAsciiCI(d.Description, L"Arc")) {
+						outVid = 0x8086u;
+					}
+				}
 				IDXGIOutput *out0 = nullptr; const bool hasOut = SUCCEEDED(ad->EnumOutputs(0, &out0)) && out0 != nullptr; if (out0) out0->Release();
 				outHybrid = !virt && !hasOut && (outVramMb >= 512u);
-				LogInfo("Adapter: %ls (vid=0x%04X vram=%uMB FL=0x%X hybrid=%d)", d.Description, static_cast<unsigned>(outVid),
-				        static_cast<unsigned>(outVramMb), static_cast<unsigned>(dev->GetFeatureLevel()), outHybrid ? 1 : 0);
+				if (outVid != rawVid) {
+					LogInfo("Adapter: %ls (vid=0x%04X (raw=0x%04X) vram=%uMB FL=0x%X hybrid=%d)", d.Description,
+					        static_cast<unsigned>(outVid), static_cast<unsigned>(rawVid),
+					        static_cast<unsigned>(outVramMb), static_cast<unsigned>(dev->GetFeatureLevel()), outHybrid ? 1 : 0);
+				} else {
+					LogInfo("Adapter: %ls (vid=0x%04X vram=%uMB FL=0x%X hybrid=%d)", d.Description, static_cast<unsigned>(outVid),
+					        static_cast<unsigned>(outVramMb), static_cast<unsigned>(dev->GetFeatureLevel()), outHybrid ? 1 : 0);
+				}
 			}
 			ad->Release();
 		}
@@ -80,7 +112,8 @@ bool D3D11Executor::Init(ID3D11Device *dev, ID3D11DeviceContext *ctx)
 	const bool shadowCbRing = m_isVirtualGpu || (adVramMb > 0u && adVramMb <= 64u) || (adVid == 0x8086u && m_dev->GetFeatureLevel() < D3D_FEATURE_LEVEL_11_1);
 	m_upVbCap = shadowCbRing ? (512u * 1024u) : (8u * 1024u * 1024u);
 	m_upIbCap = shadowCbRing ? (128u * 1024u) : (2u * 1024u * 1024u);
-	m_upVbGpuCap = 512u * 1024u; m_upIbGpuCap = 128u * 1024u;
+	m_upVbGpuCap = (!shadowCbRing && m_isDiscreteGpu) ? (2u * 1024u * 1024u) : (512u * 1024u);
+	m_upIbGpuCap = (!shadowCbRing && m_isDiscreteGpu) ? (512u * 1024u) : (128u * 1024u);
 	D3D11_FEATURE_DATA_D3D11_OPTIONS opts11{};
 	const bool gotOpts11 = m_ctx1 && SUCCEEDED(m_dev->CheckFeatureSupport(D3D11_FEATURE_D3D11_OPTIONS, &opts11, sizeof(opts11)));
 	const bool hasCbOffset = gotOpts11 && opts11.ConstantBufferOffsetting;

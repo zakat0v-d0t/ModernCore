@@ -344,7 +344,8 @@ bool TryCaptureBuildingAtomic(rw::RpAtomic *atomic, uint32_t geomFlags, bool isD
 	float dispPad = 0.0f;
 	const float posArr[3] = { ltm->pos.x, ltm->pos.y, ltm->pos.z };
 	const bool trackMotion = !isBuildingPipe || ltmWasDirty || atomic->clump != nullptr || g_inClumpRender > 0 ||
-	                         PedAttachLock::IsInCObjectRender() || PedAttachLock::IsInPedRender() || PedAttachLock::IsInPedWeaponRender() ||
+	                         PedAttachLock::IsInVehicleRender() || PedAttachLock::IsInCObjectRender() ||
+	                         PedAttachLock::IsInPedRender() || PedAttachLock::IsInPedWeaponRender() ||
 	                         MotionTracker::Instance().IsFrameTrackedOrNearLocal(atmFr, posArr);
 	uint32_t motionId = 0u;
 	if (TryResolveForeignVehChildMid(atomic, motionId)) dispPad = motionId ? 4.0f : 0.0f;
@@ -621,7 +622,9 @@ struct ScopedPassthroughMotion {
 	void TrackAtomicIf(const rw::RpAtomic *a, bool skipSky) {
 		if (!a || !g_dev || !g_dev->IsRenderingToMainTarget() || !IsSubTickInterpActive()) return;
 		uint32_t fMid = 0u; if (TryResolveForeignVehChildMid(a, fMid)) { if (fMid) Push(fMid); return; }
-		if (skipSky && (IsNoDepthSkyboxState() || IsCamCenteredRwObjSeh(a))) return;
+		const bool inDynRender = PedAttachLock::IsInVehicleRender() || PedAttachLock::IsInCObjectRender() ||
+		                         PedAttachLock::IsInPedRender() || PedAttachLock::IsInPedWeaponRender() || (g_inClumpRender > 0);
+		if (skipSky && !inDynRender && (IsNoDepthSkyboxState() || IsCamCenteredRwObjSeh(a))) return;
 		Push(MotionTracker::Instance().TrackAtomic(a, g_dev->CurrentFrameId(), pad, false));
 	}
 	~ScopedPassthroughMotion() { if (pushed && g_dev) g_dev->PopPassthroughMotionId(prev); }
@@ -630,7 +633,8 @@ struct ScopedPassthroughMotion {
 bool ShouldTrackBuildingPassthroughSeh(const rw::RpAtomic *a)
 {
 	if (!a) return false;
-	if (g_inClumpRender > 0 || PedAttachLock::IsInCObjectRender() || PedAttachLock::IsInPedRender() || PedAttachLock::IsInPedWeaponRender()) return true;
+	if (g_inClumpRender > 0 || PedAttachLock::IsInVehicleRender() || PedAttachLock::IsInCObjectRender() ||
+	    PedAttachLock::IsInPedRender() || PedAttachLock::IsInPedWeaponRender()) return true;
 	__try {
 		if (a->clump != nullptr) return true;
 		auto *fr = static_cast<rw::RwFrame *>(a->object.object.parent);
@@ -795,7 +799,7 @@ int32_t __cdecl hkD3D9AtomicAllInOneNode(void *self, const rw::RxPipelineNodePar
 				// if it delegates to vanilla FFP (0x5D6480/0x5D77D0/0x756DF0), our leaf hook captures it cleanly with 0 flicker.
 				const bool allowDeleg = isGtaCb(lcb) && !HasGlobalGraphicOverhaulMod(g_dev->CurrentFrameId());
 				if (!allowDeleg) FlushLeafCaptureIfTransparent();
-				if (!allowDeleg || isCarPid || ShouldTrackBuildingPassthroughSeh(atomic)) pm.TrackAtomicIf(atomic, !isCarPid);
+				if (!allowDeleg || isCarPid || PedAttachLock::IsInVehicleRender() || ShouldTrackBuildingPassthroughSeh(atomic)) pm.TrackAtomicIf(atomic, !isCarPid);
 				const bool prevCap = g_leafCapturedInNode; g_leafCapturedInNode = false;
 				g_inAllInOneFallback = !allowDeleg;
 				const int32_t r = g_origAllInOneNode(self, params);

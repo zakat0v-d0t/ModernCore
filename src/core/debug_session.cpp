@@ -700,8 +700,8 @@ void DebugSessionStart(uint32_t seconds, const char *noteAnsi, bool silent)
 		RequestFrameDump(); // Capture baseline 1-frame dump at start
 		char msg[224]{};
 		_snprintf_s(msg, sizeof(msg), _TRUNCATE, g_cfg.english
-			? "{FF6EC7}<ModernCore> {FFFFFF}Deep debug started for {A8FFB0}%us {CCCCCC}(all FPS/Present/Sim/Flicker/CF/CL telemetry -> auto-upload)"
-			: "{FF6EC7}<ModernCore> {FFFFFF}Дебаг запущен на {A8FFB0}%u сек {CCCCCC}(FPS/Present/Sim/мерцание/CF/CL -> авто-отправка на сервер)", seconds);
+			? "{FF6EC7}<ModernCore> {FFFFFF}Deep debug started for {A8FFB0}%us {CCCCCC}(FPS/Present/Sim/Flicker/CF/CL -> saved locally to ModernCore.log)"
+			: "{FF6EC7}<ModernCore> {FFFFFF}Дебаг запущен на {A8FFB0}%u сек {CCCCCC}(FPS/Present/Sim/мерцание/CF/CL -> сохраняется локально в ModernCore.log)", seconds);
 		SendSampChatInfo(msg);
 		LogInfo("DebugSession: started for %us (note='%s')", seconds, noteAnsi ? noteAnsi : "");
 	}

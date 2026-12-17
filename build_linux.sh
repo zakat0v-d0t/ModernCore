@@ -6,7 +6,15 @@ cd "$SCRIPT_DIR"
 
 CLANG_CL="${CLANG_CL:-/usr/bin/clang-cl}"
 LLD_LINK="${LLD_LINK:-/usr/bin/lld-link}"
-SDK_DIR="${XWIN_SDK:-${SCRIPT_DIR}/.xwin/sdk}"
+if [[ -n "${XWIN_SDK:-}" ]]; then
+    SDK_DIR="$XWIN_SDK"
+elif [[ -d "${SCRIPT_DIR}/.xwin/sdk" ]]; then
+    SDK_DIR="${SCRIPT_DIR}/.xwin/sdk"
+elif [[ -d "/home/zakat0v/temp/ModernCore/.xwin/sdk" ]]; then
+    SDK_DIR="/home/zakat0v/temp/ModernCore/.xwin/sdk"
+else
+    SDK_DIR="${SCRIPT_DIR}/.xwin/sdk"
+fi
 OBJ_DIR="build/obj"
 OUT_ASI="build/ModernCore.asi"
 
@@ -43,14 +51,27 @@ SDK_LIB_FLAGS=(
 PRECOMP_FLAGS=()
 if [[ -f "tools/gen_shaders.cpp" ]] && command -v wine >/dev/null 2>&1; then
     echo "[1/3] Building and running tools/gen_shaders.cpp under Wine..."
+    D3DCOMPILER_DLL=""
+    for candidate in \
+        "${MC_D3DCOMPILER_DLL:-}" \
+        "/home/zakat0v/Storage/Arizona/PortProton/data/prefixes/ARIZONA_GAMES_LAUNCHER/drive_c/users/steamuser/AppData/Local/Programs/Arizona Games Launcher/bin/arizona/cef/d3dcompiler_47.dll" \
+        "/home/zakat0v/Storage/Arizona/PortProton/data/tmp/plugins_v20/d3d_extras/x32/d3dcompiler_47.dll"; do
+        if [[ -n "$candidate" && -f "$candidate" ]]; then
+            D3DCOMPILER_DLL="$candidate"
+            break
+        fi
+    done
+
     if "$CLANG_CL" -m32 --target=i686-pc-windows-msvc /nologo /c /O2 /MT /EHsc /std:c++20 /utf-8 /DNOMINMAX \
         "${SDK_INC_FLAGS[@]}" /Fo"build/gen_shaders.obj" "tools/gen_shaders.cpp" && \
        "$LLD_LINK" /NOLOGO /MACHINE:X86 /OPT:REF /OPT:ICF /OUT:"build/gen_shaders.exe" \
         "${SDK_LIB_FLAGS[@]}" "build/gen_shaders.obj" d3dcompiler.lib && \
-       WINEDEBUG=-all wine "build/gen_shaders.exe" "build/precompiled_shaders.h" && \
+       [[ -n "$D3DCOMPILER_DLL" ]] && \
+       cp -f "$D3DCOMPILER_DLL" "build/d3dcompiler_47.dll" && \
+       WINEDEBUG=-all WINEDLLOVERRIDES="d3dcompiler_47=n" wine "build/gen_shaders.exe" "build/precompiled_shaders.h" && \
        [[ -s "build/precompiled_shaders.h" ]]; then
         PRECOMP_FLAGS=("/DMC_HAS_PRECOMPILED_SHADERS" "/Ibuild")
-        echo "      Generated build/precompiled_shaders.h"
+        echo "      Generated build/precompiled_shaders.h (using ${D3DCOMPILER_DLL})"
     else
         echo "WARN: gen_shaders under Wine failed; continuing without MC_HAS_PRECOMPILED_SHADERS" >&2
         rm -f "build/precompiled_shaders.h"
@@ -121,8 +142,8 @@ echo "[3/3] Linking ${OUT_ASI} with lld-link..."
 "$LLD_LINK" /NOLOGO /DLL /MACHINE:X86 /OPT:REF /OPT:ICF /INCREMENTAL:NO /OUT:"${OUT_ASI}" \
     "${SDK_LIB_FLAGS[@]}" \
     "${OBJ_DIR}"/*.obj \
-    /DELAYLOAD:dxgi.dll /DELAYLOAD:d3d11.dll /DELAYLOAD:D3DCOMPILER_47.dll /DELAYLOAD:WINHTTP.dll \
+    /DELAYLOAD:dxgi.dll /DELAYLOAD:d3d11.dll /DELAYLOAD:D3DCOMPILER_47.dll \
     delayimp.lib user32.lib gdi32.lib kernel32.lib advapi32.lib shell32.lib psapi.lib winmm.lib \
-    dxgi.lib d3d11.lib dxguid.lib d3dcompiler.lib winhttp.lib
+    dxgi.lib d3d11.lib dxguid.lib d3dcompiler.lib
 
 echo "OK: ${OUT_ASI} ($(stat -c%s "${OUT_ASI}") bytes)"

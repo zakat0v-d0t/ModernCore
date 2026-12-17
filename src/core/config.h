@@ -8,7 +8,7 @@ struct Config {
 	bool     enabled              = true;
 	bool     allowTearing         = true;
 	bool     asyncPresent         = true;
-	bool     borderless           = false;
+	bool     borderless           = true;
 	bool     exclusiveFullscreen  = false; // True Exclusive Fullscreen (SetFullscreenState(TRUE); /mc fse)
 	bool     fontAtlas            = true;
 	bool     d3dxGpuCopy          = true;
@@ -37,8 +37,8 @@ struct Config {
 	int32_t  serverFps            = 0;     // INI-only SA-MP DrunkLevel FPS reporter: 0 = SimHz (vanilla) [default], -1 = real RenderFPS (<=250), 1..10000 = custom FPS
 	uint32_t autoDumpFrame        = 0;     // optional INI developer key: auto-trigger 1-frame dump at frame N
 	bool     logEnabled           = true;
-	bool     telemetry            = true;  // Anonymous crashes, FPS & 3-min background diagnostics (0 = completely off)
-	bool     autoHitchReport      = true;
+	bool     telemetry            = false;
+	bool     autoHitchReport      = false;
 	bool     english              = false; // legacy mirror of language == 1
 	uint8_t  language             = 0u;    // 0 = Russian (default), 1 = English, 2 = Chinese
 };

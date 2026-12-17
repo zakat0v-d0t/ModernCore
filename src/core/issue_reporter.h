@@ -27,24 +27,22 @@ void IssueReportRecordFrameTiming(const HitchFrameSample &sample, bool focused);
 // Suppresses false hitch triggers right after a D3D9/DXGI device reset.
 void IssueReportNotifyDeviceReset();
 
-// Starts an async report (arms 1-frame dump, uploads text logs via WinHTTP; never captures screenshots).
+// Starts a local report (arms 1-frame dump and logs locally to ModernCore.log; no network upload).
 void IssueReportSubmitAsync(const char *descriptionAnsi);
 
-// Uploads a completed debug session file (customDumpPath) + text logs to the report server.
+// Finalizes a completed debug session file (customDumpPath) locally; no network upload.
 void IssueReportSubmitWithDumpAsync(const char *descriptionAnsi, const char *customDumpPath, bool silent = false);
 
 // Called on main/Sim thread (UiTick) to flush completed report status message to SA-MP chat safely.
 void IssueReportPollChatStatus();
 
-// Called from PassiveCrashVeh on unhandled crash: spawns a fresh OS thread (safe even on stack overflow)
-// to upload ModernCore_crash.log + ModernCore.log + modules.txt and waits briefly for completion.
+// Retained for ABI/signature compatibility (local-only build; no-op).
 void IssueReportNotifyCrashImmediate(const char *summary);
 
-// Called at startup after LogInit: if a previous crash left ModernCore_crash.pending behind,
-// uploads it asynchronously in the background (100% Loader-Lock safe).
+// Retained for ABI/signature compatibility (local-only build; no-op).
 void IssueReportUploadPendingCrashAsync();
 
-// Uploads boot failure / L1 passive fallback / runtime degrade logs automatically (1-shot per session).
+// Retained for ABI/signature compatibility (local-only build; no-op).
 void IssueReportNotifyBootOrDegradeAsync(const char *tag, const char *reason);
 
 } // namespace mc

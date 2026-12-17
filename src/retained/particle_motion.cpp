@@ -89,6 +89,24 @@ uint32_t MotionTracker::ResolveVehicleAttach(Entry &e, uint64_t frameId, const f
 		return v.mid;
 	};
 
+	// 0. Deterministic native CPhysical::m_pAttachedTo -> CVehicle RwFrame::root lock from CObject::Render.
+	ActiveObjectAttachHint attachHint{};
+	if (PedAttachLock::GetActiveObjectAttachHint(attachHint) && attachHint.parentType == 2u && attachHint.parentRoot != nullptr) {
+		const uintptr_t hintRootKey = reinterpret_cast<uintptr_t>(attachHint.parentRoot);
+		const VehSnap *locked = findVehSnap(hintRootKey);
+		if (!locked) {
+			if (Entry *ve = FindOrAlloc(hintRootKey)) ve->vehicleRootFrame = frameId;
+			float pad = 0.0f;
+			TrackFrame(attachHint.parentRoot, frameId, pad, 0, nullptr, true);
+			locked = findVehSnap(hintRootKey);
+		}
+		if (locked && locked->mid != 0u)
+			return latchVehLock(*locked);
+		e.attachedVehRoot = 0u;
+		e.vehMissCount    = 0u;
+		return 0u;
+	}
+
 	// 1. Persistent RwFrame lock verification (works across cull-reentry & SIM_SPIKE frames where !hasPrevObj).
 	if (e.attachedVehRoot != 0u) {
 		const VehSnap *locked = findVehSnap(e.attachedVehRoot);

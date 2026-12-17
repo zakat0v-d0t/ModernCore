@@ -3,8 +3,15 @@
 #include <stdint.h>
 
 namespace mc::gfx { class ProxyD3D11Device9; }
+namespace mc::rw { struct RwFrame; }
 
 namespace mc::retained {
+
+struct ActiveObjectAttachHint {
+	void        *parentEntity = nullptr;
+	rw::RwFrame *parentRoot   = nullptr;
+	uint8_t      parentType   = 0u; // 2 = CVehicle, 3 = CPed
+};
 
 struct RemoteAttachDelta {
 	float pivot[3];
@@ -44,6 +51,7 @@ public:
 	// Scoped render context flags (SimThread only).
 	static bool  IsInCObjectRender();
 	static void *CurrentRenderObject();
+	static bool  GetActiveObjectAttachHint(ActiveObjectAttachHint &outHint);
 	static bool  IsInPedRender();
 	static bool  IsInPedWeaponRender();
 	static bool  IsInLocalWeaponRender();

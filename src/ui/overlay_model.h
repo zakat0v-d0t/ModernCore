@@ -25,7 +25,6 @@ enum class SettingId : int32_t {
 	ExclusiveFullscreen,
 	Language,
 	MenuHotkey,
-	Telemetry,
 	ResetDefaults,
 	Count
 };

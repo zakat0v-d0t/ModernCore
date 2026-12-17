@@ -132,19 +132,6 @@ static constexpr SettingDescriptor kSettings[kSettingCount] = {
 		"", "", "",
 		0u, 0u, 0u
 	},
-	// 9: Telemetry
-	{
-		SettingId::Telemetry,
-		ControlKind::Toggle,
-		nullptr, nullptr, nullptr,
-		"Телеметрия", "Telemetry", "自动遥测",
-		"Авто-телеметрия", "Auto Telemetry", "自动遥测诊断",
-		"На сервер уходят исключительно логи производительности, FPS и краши, чтобы быстрее чинить баги. Никакие пароли, ники, IP и личные данные не собираются и не хранятся. Ручной /mc debug работает всегда.",
-		"Only performance metrics, FPS and crash logs are sent to fix bugs faster. No passwords, nicknames, tokens or personal data are ever collected or stored. Manual /mc debug always works.",
-		"仅发送性能、FPS 与崩溃日志以帮助更快修复问题。绝不收集或存储任何密码、昵称或个人隐私数据。手动 /mc debug 始终可用。",
-		"Telemetry в ModernCore.ini", "Telemetry in ModernCore.ini", "ModernCore.ini 中的 Telemetry",
-		0u, 1u, 1u
-	},
 	// 9: Reset defaults
 	{
 		SettingId::ResetDefaults,
@@ -409,7 +396,6 @@ bool GetSettingBool(int32_t row)
 	case SettingId::HudEnabled:          return g_cfg.hudEnabled;
 	case SettingId::CameraInterp:        return g_cfg.cameraInterp;
 	case SettingId::ExclusiveFullscreen: return g_cfg.exclusiveFullscreen;
-	case SettingId::Telemetry:           return g_cfg.telemetry;
 	default:                             return false;
 	}
 }
@@ -500,11 +486,6 @@ void ApplySettingToggle(int32_t row, bool persistNow)
 		g_cfg.exclusiveFullscreen = !g_cfg.exclusiveFullscreen;
 		if (g_cfg.exclusiveFullscreen) g_cfg.borderless = false;
 		LogInfo("OverlayMenu: ExclusiveFullscreen=%d", g_cfg.exclusiveFullscreen ? 1 : 0);
-		break;
-	case SettingId::Telemetry:
-		g_cfg.telemetry = !g_cfg.telemetry;
-		g_cfg.autoHitchReport = g_cfg.telemetry;
-		LogInfo("OverlayMenu: Telemetry=%d", g_cfg.telemetry ? 1 : 0);
 		break;
 	default:
 		return;

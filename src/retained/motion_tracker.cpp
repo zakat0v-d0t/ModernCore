@@ -415,6 +415,13 @@ uint32_t MotionTracker::TrackFrame(rw::RwFrame *targetFr, uint64_t frameId, floa
 
 	const rw::RwFrame *frRoot = (targetFr->root && reinterpret_cast<uintptr_t>(targetFr->root) >= 0x10000u)
 		? targetFr->root : targetFr;
+	ActiveObjectAttachHint attachHint{};
+	const bool hasAttachHint  = !ignoreCurObj && PedAttachLock::GetActiveObjectAttachHint(attachHint) &&
+	                            attachHint.parentRoot != nullptr && attachHint.parentRoot != frRoot;
+	const bool hintIsVeh      = hasAttachHint && (attachHint.parentType == 2u);
+	const bool hintIsPed      = hasAttachHint && (attachHint.parentType == 3u);
+	const bool hintIsLocalPed = hintIsPed && (m_localPlayerRoot && attachHint.parentRoot == m_localPlayerRoot);
+	const bool hintIsLocalVeh = hintIsVeh && (m_localVehRoot && attachHint.parentRoot == m_localVehRoot);
 	const Entry *rootE = (frRoot == targetFr && key == rawKey) ? e : FindExisting(reinterpret_cast<uintptr_t>(frRoot));
 	const bool isLocalWeapon = (m_localWeaponRoot && frRoot == m_localWeaponRoot) || PedAttachLock::IsInLocalWeaponRender();
 	const bool isLocalVeh    = (m_localVehRoot    && frRoot == m_localVehRoot);
@@ -423,6 +430,7 @@ uint32_t MotionTracker::TrackFrame(rw::RwFrame *targetFr, uint64_t frameId, floa
 	                           (rootE && (rootE->vehicleRootFrame == frameId || rootE->vehicleRootFrame + 1u == frameId));
 	const bool isLocalAim    = m_localAiming && ((m_localPlayerRoot && frRoot == m_localPlayerRoot) || isLocalWeapon);
 	const bool forceLocalSlot = isLocalAim || isLocalWeapon || isLocalVeh || isVehOcc ||
+	                            hintIsLocalPed || hintIsLocalVeh ||
 	                            (!isAnyVeh && e->attachedBoneIdx >= 0) ||
 	                            (m_localVehRoot && e->attachedVehRoot == reinterpret_cast<uintptr_t>(m_localVehRoot));
 
@@ -484,7 +492,7 @@ uint32_t MotionTracker::TrackFrame(rw::RwFrame *targetFr, uint64_t frameId, floa
 	}
 	if (isLocalWeapon && !reusedKey && hasCurrBones && m_localRHandIdx >= 0 && static_cast<uint32_t>(m_localRHandIdx) < m_localBoneCnt) {
 		boundBone = m_localRHandIdx;
-	} else if (!isAnyVeh && hasCurrBones) {
+	} else if (!isAnyVeh && !hintIsVeh && hasCurrBones) {
 		if (e->attachedBoneIdx >= 0 && static_cast<uint32_t>(e->attachedBoneIdx) < m_localBoneCnt) {
 			const LocalBonePose &bn = m_localBones[e->attachedBoneIdx];
 			float rotOff[3]{}, predQ[4]{};
@@ -551,13 +559,15 @@ uint32_t MotionTracker::TrackFrame(rw::RwFrame *targetFr, uint64_t frameId, floa
 				}
 			}
 		}
+		if (boundBone < 0 && hintIsLocalPed)
+			boundBone = 0;
 	}
 	const bool isLocalAttach = (boundBone >= 0);
 	RemoteAttachDelta remoteDelta{};
 	bool isRemoteAttach = false;
 	if (!isLocalAttach && !isAnyVeh && !isLocalWeapon && !isLocalAim) {
 		const bool hasPrevObj = (e->lastFrame + 1u == frameId && e->flipped == flipped);
-		if (!m_inResolveVehAttach) {
+		if (!hintIsPed && !m_inResolveVehAttach) {
 			bool attachedToLocalVeh = false;
 			if (const uint32_t vehMid = ResolveVehicleAttach(*e, frameId, currPos, currQuat, hasPrevObj, e->pos, e->quat, attachedToLocalVeh)) {
 				if (attachedToLocalVeh) RecordLocalVehicleMotionId(vehMid);
@@ -568,10 +578,12 @@ uint32_t MotionTracker::TrackFrame(rw::RwFrame *targetFr, uint64_t frameId, floa
 				return vehMid;
 			}
 		}
-		isRemoteAttach = PedAttachLock::Instance().ResolveRemoteAttach(
-			frameId, reinterpret_cast<uintptr_t>(frRoot),
-			currPos, currQuat, flipped, hasPrevObj, e->pos, e->quat,
-			e->attachedPedKey, e->attachedRemoteBoneIdx, e->attachLocalPos, e->attachLocalQuat, remoteDelta);
+		if (!hintIsVeh) {
+			isRemoteAttach = PedAttachLock::Instance().ResolveRemoteAttach(
+				frameId, reinterpret_cast<uintptr_t>(frRoot),
+				currPos, currQuat, flipped, hasPrevObj, e->pos, e->quat,
+				e->attachedPedKey, e->attachedRemoteBoneIdx, e->attachLocalPos, e->attachLocalQuat, remoteDelta);
+		}
 	}
 	const bool effLocalAim = isLocalAim || (m_localAiming && isLocalAttach);
 	const float *pivPos = isLocalAttach ? m_localBones[boundBone].pos : (isRemoteAttach ? remoteDelta.pivot : currPos);
