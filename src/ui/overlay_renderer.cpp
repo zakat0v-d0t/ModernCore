@@ -141,6 +141,31 @@ size_t Utf8CharLen(unsigned char lead)
 	return 1u;
 }
 
+uint32_t HudFpsColor(float fps)
+{
+	if (fps >= 100.0f) return 0xFA7AE65Cu; // green >= 100
+	if (fps >= 60.0f)  return 0xFA47D4FFu; // yellow 60..99
+	return 0xFA6454FFu;                    // red < 60
+}
+
+void FormatClockAndSession(ULONGLONG now, char *out, size_t cap)
+{
+	SYSTEMTIME lt{};
+	GetLocalTime(&lt);
+	const ULONGLONG startMs = TelemetryGetSessionStartMs();
+	const ULONGLONG elapsedSec = (now >= startMs && startMs > 0u) ? ((now - startMs) / 1000u) : 0u;
+	const unsigned int eh = static_cast<unsigned int>(elapsedSec / 3600u);
+	const unsigned int em = static_cast<unsigned int>((elapsedSec / 60u) % 60u);
+	const unsigned int es = static_cast<unsigned int>(elapsedSec % 60u);
+	if (eh > 0u) {
+		_snprintf_s(out, cap, _TRUNCATE, "%02u:%02u (%u:%02u:%02u)",
+		            static_cast<unsigned int>(lt.wHour), static_cast<unsigned int>(lt.wMinute), eh, em, es);
+	} else {
+		_snprintf_s(out, cap, _TRUNCATE, "%02u:%02u (%02u:%02u)",
+		            static_cast<unsigned int>(lt.wHour), static_cast<unsigned int>(lt.wMinute), em, es);
+	}
+}
+
 detail::NativeUiRenderer g_renderer;
 
 } // namespace
@@ -224,6 +249,7 @@ bool NativeUiRenderer::EnsureInit(ID3D11Device *dev)
 	m_verts.reserve(4096);
 	m_scratch.reserve(2048);
 	m_hudLine[0] = m_hudDbgLine1[0] = m_hudDbgLine2[0] = '\0';
+	m_hudSpanCount = 0; m_hudCrowd = false;
 	m_lastHudTick = 0u; m_lastDebugHud = false;
 	m_vbCachedCount = m_vbCacheSw = m_vbCacheSh = 0u;
 	m_vbCacheValid = false;
@@ -306,6 +332,7 @@ void NativeUiRenderer::Shutdown()
 	rel(m_ps); rel(m_vs); rel(m_il);
 	m_glyphs.clear(); m_atlasCpu.clear(); m_verts.clear();
 	m_hudLine[0] = m_hudDbgLine1[0] = m_hudDbgLine2[0] = '\0';
+	m_hudSpanCount = 0; m_hudCrowd = false;
 	m_lastHudTick = 0u; m_lastDebugHud = false;
 	m_vbCachedCount = m_vbCacheSw = m_vbCacheSh = 0u;
 	m_vbCacheValid = false; m_initOk = false; m_dev = nullptr;
@@ -537,19 +564,19 @@ float NativeUiRenderer::CenteredTextY(int fontIdx, float boxY, float boxH) const
 	return floorf(boxY + boxH * 0.5f - (m_ascent[fontIdx] - m_capH[fontIdx] * 0.5f) + 0.5f);
 }
 
-float NativeUiRenderer::PushBitmapHudLine(UINT sw, UINT sh, float bottomY, const char *line, uint32_t labelOverrideCol)
+float NativeUiRenderer::PushBitmapHudLine(float startX, float startY, float scale, const char *line,
+                                           uint32_t labelOverrideCol,
+                                           const HudColorSpan *spans, int spanCount)
 {
 	int len = static_cast<int>(strlen(line));
 	if (len <= 0) return 0.0f;
-	if (len > 140) len = 140;
+	if (len > 180) len = 180;
 
-	const float scale  = (static_cast<float>(len) * 12.0f > static_cast<float>(sw) - 16.0f) ? 1.0f : 2.0f;
 	const float cellW  = 6.0f * scale;
 	const float glyphW = 5.0f * scale;
 	const float glyphH = 7.0f * scale;
-	const float totalW = static_cast<float>(len) * cellW - scale;
-	const float startX = floorf((static_cast<float>(sw) - totalW) * 0.5f);
-	const float startY = floorf(bottomY - glyphH);
+	const float sx = floorf(startX);
+	const float sy = floorf(startY);
 
 	constexpr float kInvW = 1.0f / static_cast<float>(kAtlasW);
 	constexpr float kInvH = 1.0f / static_cast<float>(kAtlasH);
@@ -567,65 +594,159 @@ float NativeUiRenderer::PushBitmapHudLine(UINT sw, UINT sh, float bottomY, const
 		for (int i = 0; i < len; ++i) {
 			const unsigned char c = static_cast<unsigned char>(line[i]);
 			if (c <= 32 || c > 126) continue;
-			emitGlyph(startX + static_cast<float>(i) * cellW + kOutOff[o][0],
-			          startY + kOutOff[o][1], c - 32, kColHudOutline);
+			emitGlyph(sx + static_cast<float>(i) * cellW + kOutOff[o][0],
+			          sy + kOutOff[o][1], c - 32, kColHudOutline);
 		}
 	}
 	const uint32_t lblCol = (labelOverrideCol != 0u) ? labelOverrideCol : kColHudLabel;
 	for (int i = 0; i < len; ++i) {
 		const unsigned char c = static_cast<unsigned char>(line[i]);
 		if (c <= 32 || c > 126) continue;
-		const uint32_t col = IsHudValueChar(line, len, i, c) ? kColHudValue : lblCol;
-		emitGlyph(startX + static_cast<float>(i) * cellW, startY, c - 32, col);
+		uint32_t col = 0u;
+		for (int s = 0; s < spanCount; ++s) {
+			if (i >= spans[s].start && i < spans[s].end) {
+				col = spans[s].col;
+				break;
+			}
+		}
+		if (col == 0u) {
+			col = IsHudValueChar(line, len, i, c) ? kColHudValue : lblCol;
+		}
+		emitGlyph(sx + static_cast<float>(i) * cellW, sy, c - 32, col);
 	}
 	return glyphH;
+}
+
+void NativeUiRenderer::RenderHudGraph(float x, float y, float w, float h)
+{
+	if (w < 16.0f || h < 8.0f) return;
+	const float gx = floorf(x);
+	const float gy = floorf(y);
+	const float gw = floorf(w);
+	const float gh = floorf(h);
+
+	PushRect(gx, gy, gw, gh, 0xB4100D0Du);
+	constexpr uint32_t kGraphEdge = 0x2CFFFFFFu;
+	PushRect(gx, gy, gw, 1.0f, kGraphEdge);
+	PushRect(gx, gy + gh - 1.0f, gw, 1.0f, kGraphEdge);
+	PushRect(gx, gy + 1.0f, 1.0f, gh - 2.0f, kGraphEdge);
+	PushRect(gx + gw - 1.0f, gy + 1.0f, 1.0f, gh - 2.0f, kGraphEdge);
+
+	const float pad = 2.0f;
+	const float px = gx + pad;
+	const float py = gy + pad;
+	const float pw = (std::max)(1.0f, gw - pad * 2.0f);
+	const float ph = (std::max)(1.0f, gh - pad * 2.0f);
+	const float bottomY = py + ph;
+	constexpr float kMaxMs = 28.0f;
+
+	// Guide hairlines at 6.9ms (144Hz) and 16.7ms (60Hz)
+	const float y69 = floorf(bottomY - (6.9f / kMaxMs) * ph);
+	if (y69 >= py && y69 < bottomY)
+		PushRect(px, y69, pw, 1.0f, 0x387AE65Cu);
+	const float y167 = floorf(bottomY - (16.7f / kMaxMs) * ph);
+	if (y167 >= py && y167 < bottomY)
+		PushRect(px, y167, pw, 1.0f, 0x3847D4FFu);
+
+	float hist[kFrametimeHistLen]{};
+	const uint32_t count = TelemetryReadFrameHistory(hist, kFrametimeHistLen);
+	const float barW = pw / static_cast<float>(kFrametimeHistLen);
+	const uint32_t offset = kFrametimeHistLen - count;
+	for (uint32_t i = 0u; i < count; ++i) {
+		const float ms = hist[i];
+		if (ms <= 0.0f) continue;
+		float norm = ms / kMaxMs;
+		if (norm > 1.0f) norm = 1.0f;
+		float bh = floorf(norm * ph + 0.5f);
+		if (bh < 1.0f) bh = 1.0f;
+		const float bx = px + static_cast<float>(offset + i) * barW;
+		const float bw = (barW >= 1.0f) ? floorf(barW) : barW;
+		uint32_t col = 0xE07AE65Cu; // green (<= 10ms / >= 100 FPS)
+		if (ms > 16.7f)      col = 0xE06454FFu; // red (> 16.7ms / < 60 FPS)
+		else if (ms > 10.0f) col = 0xE047D4FFu; // yellow (10..16.7ms / 60..99 FPS)
+		PushRect(bx, bottomY - bh, bw, bh, col);
+	}
 }
 
 void NativeUiRenderer::RenderHud(UINT sw, UINT sh, const TelemetrySnapshot &t, bool debugHud)
 {
 	const ULONGLONG now = GetTickCount64();
-	if (!m_hudLine[0] || debugHud != m_lastDebugHud || (now - m_lastHudTick) >= 250u) {
+	if (!m_hudLine[0] || debugHud != m_lastDebugHud || t.crowdThrottle != m_hudCrowd || (now - m_lastHudTick) >= 250u) {
 		m_lastHudTick  = now;
 		m_lastDebugHud = debugHud;
+		m_hudSpanCount = 0;
+		m_hudCrowd     = t.crowdThrottle;
 
 		const float fps     = (t.renderFps > 0.0f) ? t.renderFps : 0.0f;
 		float low1          = (t.fps1PctLow > 0.0f) ? t.fps1PctLow : fps;
 		if (low1 > fps && fps > 0.0f) low1 = fps;
 		const float frameMs = (fps > 0.1f) ? (1000.0f / fps) : 0.0f;
-		int pos = _snprintf_s(m_hudLine, sizeof(m_hudLine), _TRUNCATE,
-		                      "%.0f FPS  1%% LOW %.0f  %.1fMS  SIM %.0fHZ", fps, low1, frameMs, t.simHz);
-		if (pos < 0) pos = static_cast<int>(strlen(m_hudLine));
-		const uint32_t pedHz = (mc::sim::IsSubtickEngineActive() && !mc::sim::IsSubtickDownsampleActive())
-			? mc::sim::GetSubtickTargetHz() : 0u;
-		if (pedHz > 0u && pos < static_cast<int>(sizeof(m_hudLine) - 1)) {
-			const int n = _snprintf_s(m_hudLine + pos, sizeof(m_hudLine) - static_cast<size_t>(pos), _TRUNCATE, "  PED %uHZ", pedHz);
-			if (n > 0) pos += n;
-		}
-		if (t.simMs > 0.005f && pos < static_cast<int>(sizeof(m_hudLine) - 1)) {
-			const int n = _snprintf_s(m_hudLine + pos, sizeof(m_hudLine) - static_cast<size_t>(pos), _TRUNCATE, "  CPU %.1fMS", t.simMs);
-			if (n > 0) pos += n;
-		}
-		if (t.gpuMs > 0.005f && pos < static_cast<int>(sizeof(m_hudLine) - 1)) {
-			const int n = _snprintf_s(m_hudLine + pos, sizeof(m_hudLine) - static_cast<size_t>(pos), _TRUNCATE, "  GPU %.1fMS", t.gpuMs);
-			if (n > 0) pos += n;
-		}
-		if (t.freeVaMB > 0u && pos < static_cast<int>(sizeof(m_hudLine) - 1)) {
-			const int n = _snprintf_s(m_hudLine + pos, sizeof(m_hudLine) - static_cast<size_t>(pos), _TRUNCATE, "  VA %uMB", t.freeVaMB);
-			if (n > 0) pos += n;
-		}
-		if (pos < static_cast<int>(sizeof(m_hudLine) - 1)) {
-			if (g_cfg.hudToggleVk != 0u) {
-				_snprintf_s(m_hudLine + pos, sizeof(m_hudLine) - static_cast<size_t>(pos), _TRUNCATE,
-				            "  L%u | %s", t.level, g_cfg.hudToggleKeyName);
-			} else {
-				_snprintf_s(m_hudLine + pos, sizeof(m_hudLine) - static_cast<size_t>(pos), _TRUNCATE,
-				            "  L%u", t.level);
+
+		char fpsBuf[16]{};
+		char lowBuf[16]{};
+		_snprintf_s(fpsBuf, sizeof(fpsBuf), _TRUNCATE, "%.0f", fps);
+		_snprintf_s(lowBuf, sizeof(lowBuf), _TRUNCATE, "%.0f", low1);
+		const int fpsLen = static_cast<int>(strlen(fpsBuf));
+		const int lowLen = static_cast<int>(strlen(lowBuf));
+
+		int pos = 0;
+		if (g_cfg.hudCompact) {
+			pos = _snprintf_s(m_hudLine, sizeof(m_hudLine), _TRUNCATE,
+			                  "%s FPS | 1%% LOW %s | %.1fMS", fpsBuf, lowBuf, frameMs);
+			if (pos < 0) pos = static_cast<int>(strlen(m_hudLine));
+			m_hudSpans[m_hudSpanCount++] = { 0, fpsLen, HudFpsColor(fps) };
+			const int lowStart = fpsLen + 14; // " FPS | 1% LOW "
+			m_hudSpans[m_hudSpanCount++] = { lowStart, lowStart + lowLen, HudFpsColor(low1) };
+			if (g_cfg.hudClock && pos < static_cast<int>(sizeof(m_hudLine) - 1)) {
+				char clkBuf[32]{};
+				FormatClockAndSession(now, clkBuf, sizeof(clkBuf));
+				const int n = _snprintf_s(m_hudLine + pos, sizeof(m_hudLine) - static_cast<size_t>(pos), _TRUNCATE, " | %s", clkBuf);
+				if (n > 0) pos += n;
+			}
+		} else {
+			pos = _snprintf_s(m_hudLine, sizeof(m_hudLine), _TRUNCATE,
+			                  "%s FPS  1%% LOW %s  %.1fMS  SIM %.0fHZ", fpsBuf, lowBuf, frameMs, t.simHz);
+			if (pos < 0) pos = static_cast<int>(strlen(m_hudLine));
+			m_hudSpans[m_hudSpanCount++] = { 0, fpsLen, HudFpsColor(fps) };
+			const int lowStart = fpsLen + 13; // " FPS  1% LOW "
+			m_hudSpans[m_hudSpanCount++] = { lowStart, lowStart + lowLen, HudFpsColor(low1) };
+
+			const uint32_t pedHz = (mc::sim::IsSubtickEngineActive() && !mc::sim::IsSubtickDownsampleActive())
+				? mc::sim::GetSubtickTargetHz() : 0u;
+			if (pedHz > 0u && pos < static_cast<int>(sizeof(m_hudLine) - 1)) {
+				const int n = _snprintf_s(m_hudLine + pos, sizeof(m_hudLine) - static_cast<size_t>(pos), _TRUNCATE, "  PED %uHZ", pedHz);
+				if (n > 0) pos += n;
+			}
+			if (t.simMs > 0.005f && pos < static_cast<int>(sizeof(m_hudLine) - 1)) {
+				const int n = _snprintf_s(m_hudLine + pos, sizeof(m_hudLine) - static_cast<size_t>(pos), _TRUNCATE, "  CPU %.1fMS", t.simMs);
+				if (n > 0) pos += n;
+			}
+			if (t.gpuMs > 0.005f && pos < static_cast<int>(sizeof(m_hudLine) - 1)) {
+				const int n = _snprintf_s(m_hudLine + pos, sizeof(m_hudLine) - static_cast<size_t>(pos), _TRUNCATE, "  GPU %.1fMS", t.gpuMs);
+				if (n > 0) pos += n;
+			}
+			if (t.freeVaMB > 0u && pos < static_cast<int>(sizeof(m_hudLine) - 1)) {
+				const int n = _snprintf_s(m_hudLine + pos, sizeof(m_hudLine) - static_cast<size_t>(pos), _TRUNCATE, "  VA %uMB", t.freeVaMB);
+				if (n > 0) pos += n;
+			}
+			if (g_cfg.hudClock && pos < static_cast<int>(sizeof(m_hudLine) - 1)) {
+				char clkBuf[32]{};
+				FormatClockAndSession(now, clkBuf, sizeof(clkBuf));
+				const int n = _snprintf_s(m_hudLine + pos, sizeof(m_hudLine) - static_cast<size_t>(pos), _TRUNCATE, "  %s", clkBuf);
+				if (n > 0) pos += n;
+			}
+			if (pos < static_cast<int>(sizeof(m_hudLine) - 1)) {
+				if (g_cfg.hudToggleVk != 0u) {
+					_snprintf_s(m_hudLine + pos, sizeof(m_hudLine) - static_cast<size_t>(pos), _TRUNCATE,
+					            "  L%u | %s", t.level, g_cfg.hudToggleKeyName);
+				} else {
+					_snprintf_s(m_hudLine + pos, sizeof(m_hudLine) - static_cast<size_t>(pos), _TRUNCATE,
+					            "  L%u", t.level);
+				}
 			}
 		}
 
 		if (debugHud) {
-			float low1 = (t.fps1PctLow > 0.0f) ? t.fps1PctLow : fps;
-			if (low1 > fps && fps > 0.0f) low1 = fps;
 			float low01 = (t.fps01PctLow > 0.0f) ? t.fps01PctLow : low1;
 			if (low01 > low1 && low1 > 0.0f) low01 = low1;
 			_snprintf_s(m_hudDbgLine1, sizeof(m_hudDbgLine1), _TRUNCATE,
@@ -653,15 +774,107 @@ void NativeUiRenderer::RenderHud(UINT sw, UINT sh, const TelemetrySnapshot &t, b
 		}
 	}
 
-	float curBottomY = static_cast<float>(sh) - 10.0f;
-	const float mainH = PushBitmapHudLine(sw, sh, curBottomY, m_hudLine);
-	if (debugHud && mainH > 0.0f) {
-		curBottomY -= (mainH + 6.0f);
-		const float dbg1H = PushBitmapHudLine(sw, sh, curBottomY, m_hudDbgLine1);
-		if (dbg1H > 0.0f) {
-			curBottomY -= (dbg1H + 6.0f);
-			PushBitmapHudLine(sw, sh, curBottomY, m_hudDbgLine2, m_hudDbgHasErr ? kColHudWarn : 0u);
+	const uint32_t hudPos = (g_cfg.hudPosition <= 3u) ? g_cfg.hudPosition : 0u;
+	const bool isTop      = (hudPos == 2u || hudPos == 3u);
+	const bool isRight    = (hudPos == 1u || hudPos == 3u);
+	const bool isCenter   = (hudPos == 0u);
+	constexpr float kMarginX = 12.0f;
+	constexpr float kMarginY = 10.0f;
+	const float fsw = static_cast<float>(sw);
+	const float fsh = static_cast<float>(sh);
+
+	const int mainLen = (std::min)(180, static_cast<int>(strlen(m_hudLine)));
+	const int extraChars = m_hudCrowd ? 9 : 0;
+	const float mainScale = (static_cast<float>(mainLen + extraChars) * 12.0f > fsw - kMarginX * 2.0f) ? 1.0f : 2.0f;
+	const float mainCellW = 6.0f * mainScale;
+	const float mainGlyphH = 7.0f * mainScale;
+	const float mainTextW = (mainLen > 0) ? (static_cast<float>(mainLen) * mainCellW - mainScale) : 0.0f;
+
+	const float badgePadX = 4.0f * mainScale;
+	const float badgePadY = 2.0f * mainScale;
+	const float badgeGap  = 6.0f * mainScale;
+	const float badgeTextW = 7.0f * mainCellW - mainScale; // "[CROWD]"
+	const float badgeW = m_hudCrowd ? (badgeTextW + badgePadX * 2.0f) : 0.0f;
+	const float badgeH = m_hudCrowd ? (mainGlyphH + badgePadY * 2.0f) : 0.0f;
+	const float stripW = mainTextW + (m_hudCrowd ? (badgeGap + badgeW) : 0.0f);
+
+	auto computeLineX = [&](float w) -> float {
+		if (isCenter) return floorf((fsw - w) * 0.5f);
+		if (isRight)  return (std::max)(kMarginX, floorf(fsw - kMarginX - w));
+		return kMarginX;
+	};
+
+	const float stripX = computeLineX(stripW);
+	const float stripY = isTop ? kMarginY : floorf(fsh - kMarginY - mainGlyphH);
+	PushBitmapHudLine(stripX, stripY, mainScale, m_hudLine, 0u, m_hudSpans, m_hudSpanCount);
+
+	if (m_hudCrowd) {
+		const float bx = floorf(stripX + mainTextW + badgeGap);
+		const float by = floorf(stripY - badgePadY);
+		PushRect(bx, by, badgeW, badgeH, 0xD8241406u);
+		constexpr uint32_t kCrowdEdge = 0xE034A8FFu;
+		PushRect(bx, by, badgeW, 1.0f, kCrowdEdge);
+		PushRect(bx, by + badgeH - 1.0f, badgeW, 1.0f, kCrowdEdge);
+		PushRect(bx, by + 1.0f, 1.0f, badgeH - 2.0f, kCrowdEdge);
+		PushRect(bx + badgeW - 1.0f, by + 1.0f, 1.0f, badgeH - 2.0f, kCrowdEdge);
+		const HudColorSpan crowdSpan{ 0, 7, kColWarn };
+		PushBitmapHudLine(bx + badgePadX, stripY, mainScale, "[CROWD]", kColWarn, &crowdSpan, 1);
+	}
+
+	float graphTopY = stripY;
+	float graphBotY = stripY + mainGlyphH;
+	if (g_cfg.hudGraph) {
+		const float gs = ComputeDrawerScale(sw, sh);
+		const float gw = floorf(148.0f * gs);
+		const float gh = floorf(30.0f * gs);
+		float gx = 0.0f;
+		float gy = 0.0f;
+		const float gapX = 10.0f;
+		const float gapY = 6.0f;
+		if (isRight) {
+			if (stripX - gapX - gw >= kMarginX) {
+				gx = stripX - gapX - gw;
+				gy = isTop ? stripY : (stripY + mainGlyphH - gh);
+			} else {
+				gx = computeLineX(gw);
+				gy = isTop ? (stripY + mainGlyphH + gapY) : (stripY - gapY - gh);
+			}
+		} else {
+			if (stripX + stripW + gapX + gw <= fsw - kMarginX) {
+				gx = stripX + stripW + gapX;
+				gy = isTop ? stripY : (stripY + mainGlyphH - gh);
+			} else {
+				gx = computeLineX(gw);
+				gy = isTop ? (stripY + mainGlyphH + gapY) : (stripY - gapY - gh);
+			}
 		}
+		RenderHudGraph(gx, gy, gw, gh);
+		if (gy < graphTopY) graphTopY = gy;
+		if (gy + gh > graphBotY) graphBotY = gy + gh;
+	}
+
+	if (debugHud) {
+		auto pushDbgLine = [&](const char *txt, uint32_t ovCol, float &curTop, float &curBot) {
+			const int dLen = (std::min)(150, static_cast<int>(strlen(txt)));
+			if (dLen <= 0) return;
+			const float dScale = (static_cast<float>(dLen) * 12.0f > fsw - kMarginX * 2.0f) ? 1.0f : 2.0f;
+			const float dW = static_cast<float>(dLen) * 6.0f * dScale - dScale;
+			const float dH = 7.0f * dScale;
+			const float dx = computeLineX(dW);
+			if (isTop) {
+				const float dy = curBot + 6.0f;
+				PushBitmapHudLine(dx, dy, dScale, txt, ovCol);
+				curBot = dy + dH;
+			} else {
+				const float dy = curTop - 6.0f - dH;
+				PushBitmapHudLine(dx, dy, dScale, txt, ovCol);
+				curTop = dy;
+			}
+		};
+		float dbgTop = graphTopY;
+		float dbgBot = graphBotY;
+		pushDbgLine(m_hudDbgLine1, 0u, dbgTop, dbgBot);
+		pushDbgLine(m_hudDbgLine2, m_hudDbgHasErr ? kColHudWarn : 0u, dbgTop, dbgBot);
 	}
 }
 
@@ -714,9 +927,10 @@ void NativeUiRenderer::Render(ID3D11Device *dev, ID3D11DeviceContext *ctx, ID3D1
 	if (!st.hudVisible && !st.menuOpen && !debugHud) return;
 	if (!EnsureInit(dev)) return;
 
+	const bool hudLive = g_cfg.hudGraph && (st.hudVisible || debugHud);
 	const bool hudTextDue = !m_hudLine[0] || debugHud != m_lastDebugHud ||
 	                        (GetTickCount64() - m_lastHudTick) >= 250u;
-	const bool canReuseVb = !st.menuOpen && m_vbCacheValid && !hudTextDue &&
+	const bool canReuseVb = !st.menuOpen && !hudLive && m_vbCacheValid && !hudTextDue &&
 	                        m_vbCacheSw == sw && m_vbCacheSh == sh && !m_atlasDirty && m_vbCachedCount > 0u;
 
 	UINT drawVertCount = m_vbCachedCount;
@@ -730,7 +944,7 @@ void NativeUiRenderer::Render(ID3D11Device *dev, ID3D11DeviceContext *ctx, ID3D1
 			UINT hudSw = sw;
 			if (st.menuOpen) {
 				DrawerLayout tmpLo{};
-				ComputeDrawerLayout(sw, sh, tmpLo, nullptr);
+				ComputeDrawerLayout(sw, sh, tmpLo, nullptr, st.activeTab);
 				if (tmpLo.panelRect.x >= 320.0f)
 					hudSw = static_cast<UINT>(tmpLo.panelRect.x);
 			}

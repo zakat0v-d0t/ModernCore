@@ -59,6 +59,7 @@ bool RetainedGpuRenderer::Init(ID3D11Device *dev, ID3D11DeviceContext *ctx, bool
 	                      (opts.MapNoOverwriteOnDynamicBufferSRV != FALSE);
 	m_useDefaultSrvRing = isVirtualGpu || !m_mapNoOverwriteSrv;
 	m_ringCount         = m_useDefaultSrvRing ? 4u : kRingCount;
+	m_isVirtualGpu      = isVirtualGpu;
 	m_isLowEndIgpu      = isLowEndIgpu;
 	if (isVirtualGpu || isLowEndIgpu) m_anisoTier = 0u;
 	m_texPool.Init(m_dev, m_ctx, isVirtualGpu);
@@ -197,6 +198,10 @@ bool RetainedGpuRenderer::Init(ID3D11Device *dev, ID3D11DeviceContext *ctx, bool
 	sd.MaxLOD        = D3D11_FLOAT32_MAX;
 	m_dev->CreateSamplerState(&sd, &m_smpLinear);
 
+	D3D11_SAMPLER_DESC sd8 = sd;
+	sd8.MaxAnisotropy = 8;
+	m_dev->CreateSamplerState(&sd8, &m_smpAniso8);
+
 	D3D11_SAMPLER_DESC sd4 = sd;
 	sd4.MaxAnisotropy = 4;
 	m_dev->CreateSamplerState(&sd4, &m_smpAniso4);
@@ -273,7 +278,7 @@ void RetainedGpuRenderer::Shutdown()
 		rel(m_hiZMipUav[m]);
 	}
 	rel(m_hiZMip3CopySrv); rel(m_hiZMip3Copy); rel(m_hiZFullSrv); rel(m_hiZTex);
-	rel(m_smpTrilinear); rel(m_smpAniso4); rel(m_smpLinear); rel(m_bsOpaque); rel(m_bsAlpha);
+	rel(m_smpTrilinear); rel(m_smpAniso4); rel(m_smpAniso8); rel(m_smpLinear); rel(m_bsOpaque); rel(m_bsAlpha);
 	rel(m_dsWrite); rel(m_dsReadOnly); rel(m_rsCullCcw); rel(m_rsCullCw); rel(m_rsCullNone);
 	for (uint32_t r = 0; r < kRingCount; ++r) {
 		rel(m_initArgsBuf[r]);

@@ -247,7 +247,7 @@ void NativeUiRenderer::RenderDrawer(UINT sw, UINT sh, const TelemetrySnapshot &t
 	SetOverlayLabelWidths(lblW, sw, sh);
 
 	DrawerLayout lo{};
-	ComputeDrawerLayout(sw, sh, lo, lblW);
+	ComputeDrawerLayout(sw, sh, lo, lblW, st.activeTab);
 
 	const ULONGLONG now = GetTickCount64();
 	float anim = 1.0f;
@@ -279,10 +279,37 @@ void NativeUiRenderer::RenderDrawer(UINT sw, UINT sh, const TelemetrySnapshot &t
 		PushText(3, px + padX, titleY, "ModernCore 1.3 beta unstable", ScaleAlpha(kColTextPrimary, alpha));
 	}
 
+	// ---------------- Category Tabs (General / Graphics / HUD)
+	{
+		for (int32_t tabIdx = 0; tabIdx < kTabCount; ++tabIdx) {
+			UiRect tr = lo.tabRect[tabIdx];
+			tr.x += slideX;
+			if (tr.w <= 0.0f || tr.h <= 0.0f) continue;
+
+			const bool active = (st.activeTab == tabIdx);
+			const bool hov    = (st.hoverTab == tabIdx);
+			if (active) {
+				PushRect(tr.x, tr.y, tr.w, tr.h, ScaleAlpha(kColControlHover, alpha));
+				PushRect(tr.x, tr.y + tr.h - 2.0f, tr.w, 2.0f, ScaleAlpha(kColAccent, alpha));
+			} else if (hov) {
+				PushRect(tr.x, tr.y, tr.w, tr.h, ScaleAlpha(kColControlBg, alpha));
+				PushRect(tr.x, tr.y + tr.h - 1.0f, tr.w, 1.0f, ScaleAlpha(kColHairline, alpha));
+			} else {
+				PushRect(tr.x, tr.y + tr.h - 1.0f, tr.w, 1.0f, ScaleAlpha(kColHairline, alpha));
+			}
+
+			const char *tabLbl = GetTabLabel(tabIdx, lang);
+			const float tw = MeasureText(2, tabLbl);
+			const uint32_t tc = active ? kColTextPrimary : (hov ? kColTextPrimary : kColTextSecondary);
+			PushText(2, floorf(tr.x + (tr.w - tw) * 0.5f), CenteredTextY(2, tr.y, tr.h), tabLbl, ScaleAlpha(tc, alpha));
+		}
+	}
+
 	// ---------------- Settings Rows (clean whitespace rhythm, zero horizontal separator clutter)
 	for (int32_t i = 0; i < kSettingCount; ++i) {
 		const SettingDescriptor &d = GetSettingDesc(i);
 		const RowLayout &rl = lo.rows[i];
+		if (!rl.visible) continue;
 
 		if (rl.hasSectionBefore) {
 			const char *sec = PickLang(lang, d.sectionRu, d.sectionEn, d.sectionZh);
@@ -347,9 +374,10 @@ void NativeUiRenderer::RenderDrawer(UINT sw, UINT sh, const TelemetrySnapshot &t
 			if (editing) _snprintf_s(valBuf, sizeof(valBuf), _TRUNCATE, "%s", st.editBuf);
 			else         FormatSettingNumericDisplay(i, valBuf, sizeof(valBuf), lang);
 
+			const int32_t curVal  = GetSettingInt(i);
+			const bool activeVal  = !IsSettingValueNeutral(i);
 			const bool isInfGlyph = (!editing && strcmp(valBuf, "∞") == 0);
-			const uint32_t vCol = editing ? kColTextPrimary
-			                              : (GetSettingUint(i) == 0u ? kColTextSecondary : kColTextPrimary);
+			const uint32_t vCol   = (editing || activeVal) ? kColTextPrimary : kColTextSecondary;
 			if (isInfGlyph) {
 				const GlyphMetric &ig = GetGlyph(2, L'\u221E');
 				if (ig.hasBmp) {
@@ -381,19 +409,20 @@ void NativeUiRenderer::RenderDrawer(UINT sw, UINT sh, const TelemetrySnapshot &t
 			// Sharp rectangular CS2 / GTA V progress bar + 2px vertical tick (zero rounded balls)
 			UiRect tr = rl.trackRect;
 			tr.x += slideX;
-			const float frac = SettingValueToSliderFrac(i, GetSettingUint(i));
+			const float frac = SettingIntToSliderFrac(i, curVal);
 			const bool lit   = (st.dragRow == i || rowHov);
 			PushRect(tr.x, tr.y, tr.w, tr.h, ScaleAlpha(kColTrackBg, alpha));
 			const float fillW = floorf(tr.w * frac + 0.5f);
-			const uint32_t barCol = (st.dragRow == i) ? kColAccent : (lit ? kColAccent : kColPillActiveBg);
+			const uint32_t barCol = lit ? kColAccent : (activeVal ? kColPillActiveBg : kColTextDim);
 			if (fillW > 0.5f) {
 				PushRect(tr.x, tr.y, fillW, tr.h, ScaleAlpha(barCol, alpha));
 			}
 			const float tickX = floorf(tr.x + tr.w * frac);
 			const float tickOver = floorf(3.0f * scale);
 			PushRect(tickX - 1.0f, tr.y - tickOver, 2.0f, tr.h + tickOver * 2.0f,
-			         ScaleAlpha(lit ? kColTextPrimary : kColPillActiveBg, alpha));
-		} else if (d.kind == ControlKind::Segment3 || d.kind == ControlKind::Segment2) {
+			         ScaleAlpha(lit ? kColTextPrimary : (activeVal ? kColPillActiveBg : kColTextSecondary), alpha));
+		} else if (d.kind == ControlKind::Segment2 || d.kind == ControlKind::Segment3 ||
+		           d.kind == ControlKind::Segment4 || d.kind == ControlKind::Segment5) {
 			PushText(2, rl.labelX + slideX, CenteredTextY(2, rl.rowRect.y, rl.rowRect.h),
 			         label, ScaleAlpha(kColTextPrimary, alpha));
 			DrawInfoIcon(infoR, st.hoverInfoRow == i, infoWarn, alpha);
@@ -403,7 +432,10 @@ void NativeUiRenderer::RenderDrawer(UINT sw, UINT sh, const TelemetrySnapshot &t
 			PushRect(gr.x, gr.y, gr.w, gr.h, ScaleAlpha(kColControlBg, alpha));
 			PushFlatBorder(*this, gr.x, gr.y, gr.w, gr.h, ScaleAlpha(rowHov ? kColControlEdgeHi : kColControlEdge, alpha));
 
-			const int32_t cnt = (d.kind == ControlKind::Segment3) ? 3 : 2;
+			int32_t cnt = 2;
+			if (d.kind == ControlKind::Segment3) cnt = 3;
+			else if (d.kind == ControlKind::Segment4) cnt = 4;
+			else if (d.kind == ControlKind::Segment5) cnt = 5;
 			const int32_t cur = GetSettingSegmentIndex(i);
 			for (int32_t k = 0; k < cnt; ++k) {
 				UiRect sr = rl.segRect[k];
@@ -412,7 +444,10 @@ void NativeUiRenderer::RenderDrawer(UINT sw, UINT sh, const TelemetrySnapshot &t
 				const bool hov    = (st.hoverRow == i && st.hoverSegIdx == k);
 				if (active) {
 					PushRect(sr.x, sr.y, sr.w, sr.h, ScaleAlpha(kColPillActiveBg, alpha));
-					if (k > 0 || i == static_cast<int32_t>(SettingId::Language)) {
+					const bool accentAtZero = (i == static_cast<int32_t>(SettingId::Language) ||
+					                           i == static_cast<int32_t>(SettingId::ActiveProfile) ||
+					                           i == static_cast<int32_t>(SettingId::HudPosition));
+					if (k > 0 || accentAtZero) {
 						PushRect(sr.x, sr.y + sr.h - 2.0f, sr.w, 2.0f, ScaleAlpha(kColAccent, alpha));
 					}
 				} else if (hov) {
@@ -477,7 +512,7 @@ void NativeUiRenderer::RenderDrawer(UINT sw, UINT sh, const TelemetrySnapshot &t
 	(void)t;
 
 	// ---------------- Architectural Inspector Wing on (i) hover
-	if (st.hoverInfoRow >= 0 && st.hoverInfoRow < kSettingCount && st.dragRow < 0) {
+	if (st.hoverInfoRow >= 0 && st.hoverInfoRow < kSettingCount && st.dragRow < 0 && lo.rows[st.hoverInfoRow].visible) {
 		DrawFloatingTooltip(sw, sh, lo, st.hoverInfoRow, slideX, alpha);
 	}
 }

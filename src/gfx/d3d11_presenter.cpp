@@ -422,6 +422,21 @@ void D3D11Presenter::Drain()
 	}, nullptr);
 }
 
+void D3D11Presenter::PrepareMainTargetsRecreate()
+{
+	if (!m_thread)
+		return;
+	RunSyncOnRenderThread([](void *u, ID3D11Device *, ID3D11DeviceContext *ctx) {
+		auto *self = static_cast<D3D11Presenter *>(u);
+		self->m_exec.ResetMainTargetState();
+		if (self->m_msaaResolveSrv) { self->m_msaaResolveSrv->Release(); self->m_msaaResolveSrv = nullptr; }
+		if (self->m_msaaResolveTex) { self->m_msaaResolveTex->Release(); self->m_msaaResolveTex = nullptr; }
+		self->m_msaaResolveW = 0u;
+		self->m_msaaResolveH = 0u;
+		if (ctx) ctx->Flush();
+	}, this, false);
+}
+
 bool D3D11Presenter::ExecuteReadbackNow(ID3D11Device *dev, ID3D11DeviceContext *dctx,
                                         ID3D11Texture2D *tex, uint32_t subres, uint32_t w, uint32_t h,
                                         uint8_t *dst, uint32_t dstPitch)
@@ -560,11 +575,12 @@ void D3D11Presenter::PresentBackbuffer(ID3D11ShaderResourceView *colorSrv, bool 
 	if (colorSrv) {
 		if (ID3D11ShaderResourceView *resSrv = m_exec.LastResolvedMainSrv()) colorSrv = resSrv;
 		const bool gammaActive = m_gammaActive.load(std::memory_order_acquire);
+		const bool postFxActive = IsPostFxActive();
 		if (gammaActive) SyncGammaLutOnRenderThread();
 		bool copied = false;
 		if (m_bbTex && colorSrv == m_replayColorSrv && m_replayColorTex && m_replayMatchSwap) {
-			if (gammaActive) m_exec.BlitToBackbuffer(m_bbRtv, m_swapW, m_swapH, colorSrv, true, true);
-			else             m_ctx->CopyResource(m_bbTex, m_replayColorTex);
+			if (gammaActive || postFxActive) m_exec.BlitToBackbuffer(m_bbRtv, m_swapW, m_swapH, colorSrv, gammaActive, true);
+			else                             m_ctx->CopyResource(m_bbTex, m_replayColorTex);
 			copied = true;
 		} else if (m_bbTex) {
 			ID3D11Resource *srcRes = nullptr;
@@ -575,7 +591,7 @@ void D3D11Presenter::PresentBackbuffer(ID3D11ShaderResourceView *colorSrv, bool 
 					D3D11_TEXTURE2D_DESC td{};
 					srcTex->GetDesc(&td);
 					const bool exact1to1 = (td.Width == m_swapW && td.Height == m_swapH && td.Format == DXGI_FORMAT_B8G8R8A8_UNORM && td.MipLevels == 1u && td.ArraySize == 1u);
-					if (!gammaActive && exact1to1) {
+					if (!gammaActive && !postFxActive && exact1to1) {
 						if (td.SampleDesc.Count > 1u) m_ctx->ResolveSubresource(m_bbTex, 0, srcTex, 0, DXGI_FORMAT_B8G8R8A8_UNORM);
 						else                          m_ctx->CopyResource(m_bbTex, srcTex);
 						copied = true;
@@ -594,8 +610,8 @@ void D3D11Presenter::PresentBackbuffer(ID3D11ShaderResourceView *colorSrv, bool 
 							m_exec.BlitToBackbuffer(m_bbRtv, m_swapW, m_swapH, m_msaaResolveSrv, gammaActive, td.Width == m_swapW && td.Height == m_swapH);
 							copied = true;
 						}
-					} else if (gammaActive && exact1to1 && td.SampleDesc.Count == 1u) {
-						m_exec.BlitToBackbuffer(m_bbRtv, m_swapW, m_swapH, colorSrv, true, true);
+					} else if ((gammaActive || postFxActive) && exact1to1 && td.SampleDesc.Count == 1u) {
+						m_exec.BlitToBackbuffer(m_bbRtv, m_swapW, m_swapH, colorSrv, gammaActive, true);
 						copied = true;
 					}
 					srcTex->Release();
@@ -723,14 +739,20 @@ void D3D11Presenter::ExecutePresent(const WorkItem &wi)
 		return;
 	}
 
-	// Keep m_lastFocused accurate in both SimHz=0 (no replay) and SimHz>0 modes (16 ms throttle).
+	// Keep m_lastFocused accurate in both SimHz=0 (no replay) and SimHz>0 modes (16 ms throttle while focused; immediate re-check while unfocused).
 	{
+		const bool wasFocused = m_cachedFocused;
 		const uint64_t nowMs = GetTickCount64();
-		if (m_focusInvalidated.exchange(false, std::memory_order_acq_rel) || nowMs - m_lastFocusCheckMs >= 16ull) {
+		if (m_focusInvalidated.exchange(false, std::memory_order_acq_rel) || !m_cachedFocused || nowMs - m_lastFocusCheckMs >= 16ull) {
 			m_lastFocusCheckMs = nowMs;
 			m_cachedFocused = m_hwnd && IsWindowVisible(m_hwnd) && !IsIconic(m_hwnd) &&
 			                  (GetForegroundWindow() == m_hwnd);
 			m_lastFocused.store(m_cachedFocused, std::memory_order_relaxed);
+		}
+		if (!wasFocused && m_cachedFocused) {
+			m_nextPresentQpc   = 0;
+			m_bgNextPresentQpc = 0;
+			m_lastBgCap        = 0u;
 		}
 	}
 	// Release previous pinned replay slot before executing the fresh Sim frame.
@@ -817,7 +839,7 @@ void D3D11Presenter::ExecutePresent(const WorkItem &wi)
 			srcRes->Release();
 		}
 	}
-	const bool simCanDirectBb = !wi.isMinimized && !lockStepDownsample && !m_gammaActive.load(std::memory_order_acquire) && simMatchSwap && m_bbRtv && m_bbTex;
+	const bool simCanDirectBb = !wi.isMinimized && !lockStepDownsample && !m_gammaActive.load(std::memory_order_acquire) && !IsPostFxActive() && simMatchSwap && m_bbRtv && m_bbTex;
 	m_lastFrameId  = wi.frameId;
 	m_lastCmdBytes = static_cast<uint32_t>(m_cmdBufs[wi.slot].CmdBytes());
 	const bool willRefreshSim = canPinReplay && wantInterp && m_liveViewFn && !m_exec.IsVirtualGpu() && (m_lastGpuMs < 6.0f) &&
@@ -846,10 +868,35 @@ void D3D11Presenter::ExecutePresent(const WorkItem &wi)
 		wi.releaseQueue->FlushUpTo(wi.frameId - 3u);
 	bool gpuQEnded = !(doGpuQ && prepSkipped);
 	if (!wi.isMinimized && wi.colorSrv) {
+		const uint32_t bgCap = (!m_cachedFocused && g_cfg.backgroundFps > 0u) ? g_cfg.backgroundFps : 0u;
+		const bool bgThrottle = (bgCap > 0u) && (cap == 0u || bgCap < cap);
 		bool allowPresent = true;
-		if (subtickDownsample || presentStride == 1u) allowPresent = true;
-		else if (lockStepDownsample) { allowPresent = (++m_downsampleCounter >= presentStride); if (allowPresent) m_downsampleCounter = 0; }
-		else if (cap > 0 && (effCfgSimHz == 0u || cap != effCfgSimHz)) allowPresent = WaitForPresentSlot(cap, false);
+		if (bgThrottle) {
+			// Non-blocking phase-accumulator gate: drops excess presents without sleeping RenderThread,
+			// keeping SimThread >= 20 Hz for SA-MP keepalive and ensuring instant recovery on focus return.
+			const int64_t bgPeriod = m_qpcFreq / static_cast<int64_t>(bgCap);
+			const int64_t tol      = (std::min)(bgPeriod / 8LL, (m_qpcFreq * 2LL) / 1000LL);
+			LARGE_INTEGER nowBg{};
+			QueryPerformanceCounter(&nowBg);
+			if (m_lastBgCap != bgCap || m_bgNextPresentQpc == 0) {
+				m_lastBgCap        = bgCap;
+				m_bgNextPresentQpc = nowBg.QuadPart + bgPeriod;
+				allowPresent       = true;
+			} else if (nowBg.QuadPart + tol >= m_bgNextPresentQpc) {
+				m_bgNextPresentQpc += bgPeriod;
+				if (nowBg.QuadPart - m_bgNextPresentQpc > bgPeriod)
+					m_bgNextPresentQpc = nowBg.QuadPart + bgPeriod;
+				allowPresent = true;
+			} else {
+				allowPresent = false;
+			}
+		} else {
+			m_bgNextPresentQpc = 0;
+			m_lastBgCap        = 0u;
+			if (subtickDownsample || presentStride == 1u) allowPresent = true;
+			else if (lockStepDownsample) { allowPresent = (++m_downsampleCounter >= presentStride); if (allowPresent) m_downsampleCounter = 0; }
+			else if (cap > 0u && (effCfgSimHz == 0u || cap != effCfgSimHz)) allowPresent = WaitForPresentSlot(cap, false);
+		}
 		if (allowPresent) {
 			const bool wantRef = prepSkipped || ((m_lastGpuMs < 6.0f) && ((willRefreshSim && simDirectBb) || (canPinReplay && hasLive && simDirectBb && !m_exec.IsVirtualGpu() && m_lastRenderMs >= 1.2f)));
 			if (wantRef && RefreshStaleSimPresent(wi, simCanDirectBb, !gpuQEnded)) {

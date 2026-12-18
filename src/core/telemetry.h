@@ -20,7 +20,10 @@ struct TelemetrySnapshot {
 	uint32_t drawsIm3D      = 0u;
 	uint32_t drawsPass      = 0u;
 	uint32_t drawsWorldText = 0u;
+	bool     crowdThrottle  = false;
 };
+
+static constexpr uint32_t kFrametimeHistLen = 120u;
 
 struct UiOverlayState {
 	bool    hudVisible   = false;
@@ -38,6 +41,17 @@ void TelemetrySetDrawsAndVa(uint32_t rigid, uint32_t skin, uint32_t im3d, uint32
                             uint32_t worldText, uint32_t level, uint32_t freeVaMB);
 void TelemetryRead(TelemetrySnapshot &out);
 float TelemetryGetSimMs();
+
+void TelemetryPushFrameTimeMs(float dtMs);
+uint32_t TelemetryReadFrameHistory(float *outMs, uint32_t maxCount);
+uint64_t TelemetryGetSessionStartMs();
+void TelemetrySetCrowdThrottle(bool active);
+bool TelemetryIsCrowdThrottleActive();
+
+inline uint32_t EffectiveHbaoQuality(uint32_t cfgAo)
+{
+	return TelemetryIsCrowdThrottleActive() ? 0u : cfgAo;
+}
 
 void UiSetHudVisible(bool vis);
 bool UiIsHudVisible();

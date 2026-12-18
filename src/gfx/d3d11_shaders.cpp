@@ -753,6 +753,69 @@ float4 PsBlitGamma(BlitOut inp) : SV_TARGET
 	return float4(r, g, b, c.a);
 }
 
+// PsBlitPostFx reuses BlitRectCB : register(b0):
+//   blitColorOrUv = (rcpDstW, rcpDstH, casStrength [0..1], vibrance [-0.5..1.0])
+//   blitParams    = (contrast [0.5..1.5], gammaInv, applyGammaLut [0 or 1], 0)
+float4 PsBlitPostFx(BlitOut inp) : SV_TARGET
+{
+	float4 center = g_tex0.Sample(g_smp0, inp.uv);
+	float3 col = center.rgb;
+
+	float sharp = saturate(blitColorOrUv.z);
+	if (sharp > 0.001f) {
+		uint tw = 1u, th = 1u;
+		g_tex0.GetDimensions(tw, th);
+		float2 texel = rcp(max(float2(tw, th), float2(1.0f, 1.0f)));
+		float3 b = g_tex0.Sample(g_smp0, inp.uv + float2( 0.0f,    -texel.y)).rgb;
+		float3 d = g_tex0.Sample(g_smp0, inp.uv + float2(-texel.x,  0.0f)).rgb;
+		float3 f = g_tex0.Sample(g_smp0, inp.uv + float2( texel.x,  0.0f)).rgb;
+		float3 h = g_tex0.Sample(g_smp0, inp.uv + float2( 0.0f,     texel.y)).rgb;
+
+		float3 mnRGB = min(min(d, f), min(b, h));
+		mnRGB = min(mnRGB, col);
+		float3 mxRGB = max(max(d, f), max(b, h));
+		mxRGB = max(mxRGB, col);
+
+		float3 rcpMRGB = rcp(max(mxRGB, 1e-5f));
+		float3 ampRGB = sqrt(saturate(min(mnRGB, 1.0f - mxRGB) * rcpMRGB));
+
+		float peak = -1.0f / lerp(8.0f, 5.0f, sharp);
+		float3 wRGB = ampRGB * peak;
+		float3 rcpWeight = rcp(1.0f + 4.0f * wRGB);
+
+		col = saturate((b * wRGB + d * wRGB + f * wRGB + h * wRGB + col) * rcpWeight);
+	}
+
+	float vib = blitColorOrUv.w;
+	if (abs(vib) > 0.001f) {
+		float luma = dot(col, float3(0.2126f, 0.7152f, 0.0722f));
+		float maxC = max(col.r, max(col.g, col.b));
+		float minC = min(col.r, min(col.g, col.b));
+		float sat = maxC - minC;
+		float scale = vib * (1.0f - sat);
+		col = saturate(lerp(luma.xxx, col, 1.0f + scale));
+	}
+
+	float contrast = blitParams.x;
+	if (abs(contrast - 1.0f) > 0.001f)
+		col = saturate((col - 0.5f) * contrast + 0.5f);
+
+	float gammaInv = blitParams.y;
+	if (abs(gammaInv - 1.0f) > 0.001f) {
+		float3 p = pow(max(col, 1e-6f), gammaInv.xxx);
+		col = saturate(col > 0.0f ? p : float3(0.0f, 0.0f, 0.0f));
+	}
+
+	if (blitParams.z > 0.5f) {
+		float3 u = saturate(col) * (255.0f / 256.0f) + (0.5f / 256.0f);
+		col.r = g_tex1.SampleLevel(g_smp1, float2(u.r, 0.5f), 0.0f).r;
+		col.g = g_tex1.SampleLevel(g_smp1, float2(u.g, 0.5f), 0.0f).g;
+		col.b = g_tex1.SampleLevel(g_smp1, float2(u.b, 0.5f), 0.0f).b;
+	}
+
+	return float4(col, center.a);
+}
+
 float4 PsSolid(BlitOut inp) : SV_TARGET
 {
 	return blitColorOrUv;
@@ -828,7 +891,7 @@ bool FfpShaders::Init(ID3D11Device *dev)
 	const size_t psLen = sizeof(kFfpPsHlsl) - 1;
 	std::vector<uint8_t> psDxbc, psAtMsaaBc, psTexModNoAtBc, psTexModAtBc, psTexModAtMsaaBc, psTexOnlyNoAtBc, psColorNoAtBc;
 	std::vector<uint8_t> psColorAtBc, psTfacNoAtBc, psTfacTexAlphaAtBc, psConstTexAlphaBc, psCarEnvNoAtBc, psCarEnvAtBc;
-	std::vector<uint8_t> blitVsDxbc, blitRectVsDxbc, hudTileVsDxbc, blitPsDxbc, blitGammaPsDxbc, solidPsDxbc, hudCompPsDxbc;
+	std::vector<uint8_t> blitVsDxbc, blitRectVsDxbc, hudTileVsDxbc, blitPsDxbc, blitGammaPsDxbc, blitPostFxPsDxbc, solidPsDxbc, hudCompPsDxbc;
 
 	if (!CompileHlsl(kFfpVsHlsl, vsLen, "VsFfp3D",             "vs_5_0", vs3dDxbc)           ||
 	    !CompileHlsl(kFfpVsHlsl, vsLen, "VsFfpRHW",            "vs_5_0", vsRhwDxbc)          ||
@@ -850,6 +913,7 @@ bool FfpShaders::Init(ID3D11Device *dev)
 	    !CompileHlsl(kFfpPsHlsl, psLen, "VsHudTile",           "vs_5_0", hudTileVsDxbc)      ||
 	    !CompileHlsl(kFfpPsHlsl, psLen, "PsBlit",              "ps_5_0", blitPsDxbc)         ||
 	    !CompileHlsl(kFfpPsHlsl, psLen, "PsBlitGamma",         "ps_5_0", blitGammaPsDxbc)    ||
+	    !CompileHlsl(kFfpPsHlsl, psLen, "PsBlitPostFx",        "ps_5_0", blitPostFxPsDxbc)   ||
 	    !CompileHlsl(kFfpPsHlsl, psLen, "PsSolid",             "ps_5_0", solidPsDxbc)        ||
 	    !CompileHlsl(kFfpPsHlsl, psLen, "PsHudComp",           "ps_5_0", hudCompPsDxbc)) {
 		return false;
@@ -880,6 +944,7 @@ bool FfpShaders::Init(ID3D11Device *dev)
 	    FAILED(dev->CreateInputLayout(kHudTileElems, 2, hudTileVsDxbc.data(), hudTileVsDxbc.size(), &ilHudTile))             ||
 	    FAILED(dev->CreatePixelShader(blitPsDxbc.data(),          blitPsDxbc.size(),         nullptr, &psBlit))              ||
 	    FAILED(dev->CreatePixelShader(blitGammaPsDxbc.data(),     blitGammaPsDxbc.size(),    nullptr, &psBlitGamma))         ||
+	    FAILED(dev->CreatePixelShader(blitPostFxPsDxbc.data(),    blitPostFxPsDxbc.size(),   nullptr, &psBlitPostFx))        ||
 	    FAILED(dev->CreatePixelShader(solidPsDxbc.data(),         solidPsDxbc.size(),        nullptr, &psSolid))             ||
 	    FAILED(dev->CreatePixelShader(hudCompPsDxbc.data(),       hudCompPsDxbc.size(),      nullptr, &psHudComp))) {
 		Shutdown();
@@ -913,6 +978,7 @@ void FfpShaders::Shutdown()
 	if (ilHudTile)          { ilHudTile->Release();          ilHudTile           = nullptr; }
 	if (psBlit)             { psBlit->Release();             psBlit              = nullptr; }
 	if (psBlitGamma)        { psBlitGamma->Release();        psBlitGamma         = nullptr; }
+	if (psBlitPostFx)       { psBlitPostFx->Release();       psBlitPostFx        = nullptr; }
 	if (psSolid)            { psSolid->Release();            psSolid             = nullptr; }
 	if (psHudComp)          { psHudComp->Release();          psHudComp           = nullptr; }
 }

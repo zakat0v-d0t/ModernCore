@@ -140,7 +140,7 @@ HCURSOR PickMenuCursor()
 		return s_ibeam;
 	if (g_st.hoverInputRow >= 0)
 		return s_ibeam;
-	if (g_st.dragRow >= 0 || g_st.hoverInfoRow >= 0 || g_st.hoverRow >= 0)
+	if (g_st.dragRow >= 0 || g_st.hoverTab >= 0 || g_st.hoverInfoRow >= 0 || g_st.hoverRow >= 0)
 		return s_hand;
 	return s_arrow;
 }
@@ -273,8 +273,19 @@ bool BuildCurrentLayout(uint32_t sw, uint32_t sh, DrawerLayout &lo)
 	if (sw < 64u || sh < 64u) return false;
 	float lblW[kSettingCount]{};
 	const bool hasLbl = GetOverlayLabelWidths(lblW, sw, sh);
-	ComputeDrawerLayout(sw, sh, lo, hasLbl ? lblW : nullptr);
+	ComputeDrawerLayout(sw, sh, lo, hasLbl ? lblW : nullptr, g_st.activeTab);
 	return true;
+}
+
+int32_t SegmentCountForKind(ControlKind kind)
+{
+	switch (kind) {
+	case ControlKind::Segment2: return 2;
+	case ControlKind::Segment3: return 3;
+	case ControlKind::Segment4: return 4;
+	case ControlKind::Segment5: return 5;
+	default:                    return 0;
+	}
 }
 
 void CommitActiveEdit(bool saveNow)
@@ -339,6 +350,7 @@ void SetMenuOpen(bool open)
 			g_st.dragRow = -1;
 			SaveConfig();
 		}
+		g_st.hoverTab       = -1;
 		g_st.hoverRow       = -1;
 		g_st.hoverInfoRow   = -1;
 		g_st.hoverInputRow  = -1;
@@ -365,14 +377,22 @@ void UpdateHoverAt(const DrawerLayout &lo, float mx, float my)
 {
 	g_st.mouseX         = mx;
 	g_st.mouseY         = my;
+	g_st.hoverTab       = -1;
 	g_st.hoverRow       = -1;
 	g_st.hoverInfoRow   = -1;
 	g_st.hoverInputRow  = -1;
 	g_st.hoverSegIdx    = -1;
 
+	for (int32_t t = 0; t < kTabCount; ++t) {
+		if (lo.tabRect[t].Contains(mx, my)) {
+			g_st.hoverTab = t;
+			return;
+		}
+	}
+
 	for (int32_t i = 0; i < kSettingCount; ++i) {
 		const RowLayout &rl = lo.rows[i];
-		if (!rl.rowRect.Contains(mx, my)) continue;
+		if (!rl.visible || !rl.rowRect.Contains(mx, my)) continue;
 		g_st.hoverRow = i;
 		const SettingDescriptor &d = GetSettingDesc(i);
 		// Generous 4px halo around the circular (i) badge so hovering feels effortless.
@@ -385,9 +405,9 @@ void UpdateHoverAt(const DrawerLayout &lo, float mx, float my)
 			g_st.hoverInputRow = i;
 			return;
 		}
-		if (d.kind == ControlKind::Segment3 || d.kind == ControlKind::Segment2) {
-			const int32_t cnt = (d.kind == ControlKind::Segment3) ? 3 : 2;
-			for (int32_t k = 0; k < cnt; ++k) {
+		const int32_t segCnt = SegmentCountForKind(d.kind);
+		if (segCnt > 0) {
+			for (int32_t k = 0; k < segCnt; ++k) {
 				if (rl.segRect[k].Contains(mx, my)) {
 					g_st.hoverSegIdx = k;
 					return;
@@ -400,14 +420,14 @@ void UpdateHoverAt(const DrawerLayout &lo, float mx, float my)
 
 void ApplySliderAtX(int32_t row, const DrawerLayout &lo, float mx, bool persistNow)
 {
-	if (row < 0 || row >= kSettingCount) return;
+	if (row < 0 || row >= kSettingCount || !lo.rows[row].visible) return;
 	const UiRect &tr = lo.rows[row].trackRect;
 	if (tr.w <= 1.0f) return;
 	float frac = (mx - tr.x) / tr.w;
 	if (frac < 0.0f) frac = 0.0f;
 	if (frac > 1.0f) frac = 1.0f;
-	const uint32_t val = SettingSliderFracToValue(row, frac);
-	ApplySettingUint(row, val, persistNow);
+	const int32_t val = SettingSliderFracToInt(row, frac);
+	ApplySettingInt(row, val, persistNow);
 }
 
 bool HandleMenuMouseMsg(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
@@ -449,10 +469,34 @@ bool HandleMenuMouseMsg(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
 			return true;
 		}
 
+		// Check if user clicked a tab button.
+		for (int32_t t = 0; t < kTabCount; ++t) {
+			if (lo.tabRect[t].Contains(mx, my)) {
+				if (g_st.editRow >= 0) CommitActiveEdit(true);
+				g_st.bindingKey = false;
+				if (g_st.dragRow >= 0) {
+					g_st.dragRow = -1;
+					if (GetCapture() == hwnd) ReleaseCapture();
+					SaveConfig();
+				}
+				if (g_st.activeTab != t) {
+					g_st.activeTab = t;
+					g_st.resetConfirmUntilMs = 0u;
+				}
+				g_st.hoverRow      = -1;
+				g_st.hoverInfoRow  = -1;
+				g_st.hoverInputRow = -1;
+				g_st.hoverSegIdx   = -1;
+				PublishState();
+				return true;
+			}
+		}
+
 		// Check if user clicked into a numeric input box.
 		for (int32_t i = 0; i < kSettingCount; ++i) {
-			const SettingDescriptor &d = GetSettingDesc(i);
 			const RowLayout &rl = lo.rows[i];
+			if (!rl.visible) continue;
+			const SettingDescriptor &d = GetSettingDesc(i);
 			if (d.kind == ControlKind::SliderInt && rl.inputRect.Contains(mx, my)) {
 				if (g_st.editRow != i) {
 					CommitActiveEdit(true);
@@ -474,7 +518,7 @@ bool HandleMenuMouseMsg(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
 
 		for (int32_t i = 0; i < kSettingCount; ++i) {
 			const RowLayout &rl = lo.rows[i];
-			if (!rl.rowRect.Contains(mx, my)) continue;
+			if (!rl.visible || !rl.rowRect.Contains(mx, my)) continue;
 			const SettingDescriptor &d = GetSettingDesc(i);
 			// Clicking (i) itself does not accidentally toggle the setting.
 			UiRect infoHit{ rl.infoRect.x - 4.0f, rl.infoRect.y - 4.0f, rl.infoRect.w + 8.0f, rl.infoRect.h + 8.0f };
@@ -488,21 +532,22 @@ bool HandleMenuMouseMsg(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
 					g_st.bindingKey = !wasBinding;
 			} else if (d.kind == ControlKind::Toggle) {
 				ApplySettingToggle(i, true);
+				UiSetHudVisible(g_cfg.hudEnabled);
 			} else if (d.kind == ControlKind::SliderInt) {
 				if (rl.trackHitRect.Contains(mx, my)) {
 					g_st.dragRow = i;
 					SetCapture(hwnd);
 					ApplySliderAtX(i, lo, mx, false);
 				}
-			} else if (d.kind == ControlKind::Segment3 || d.kind == ControlKind::Segment2) {
-				const int32_t cnt = (d.kind == ControlKind::Segment3) ? 3 : 2;
+			} else if (const int32_t segCnt = SegmentCountForKind(d.kind); segCnt > 0) {
 				int32_t picked = -1;
-				for (int32_t k = 0; k < cnt; ++k) {
+				for (int32_t k = 0; k < segCnt; ++k) {
 					if (rl.segRect[k].Contains(mx, my)) { picked = k; break; }
 				}
 				if (picked < 0)
-					picked = (GetSettingSegmentIndex(i) + 1) % cnt;
+					picked = (GetSettingSegmentIndex(i) + 1) % segCnt;
 				ApplySettingSegment(i, picked, true);
+				UiSetHudVisible(g_cfg.hudEnabled);
 			} else if (d.kind == ControlKind::ActionReset && rl.actionRect.Contains(mx, my)) {
 				const ULONGLONG now = GetTickCount64();
 				if (g_st.resetConfirmUntilMs > now) {
@@ -628,21 +673,25 @@ bool HandleMenuKeyMsg(UINT msg, WPARAM wp, LPARAM lp)
 				PublishState();
 				return true;
 			}
-			char digit = 0;
+			char ch = 0;
 			const bool mods = ((GetKeyState(VK_CONTROL) & 0x8000) != 0) ||
 			                  ((GetKeyState(VK_MENU) & 0x8000) != 0) ||
 			                  ((GetKeyState(VK_SHIFT) & 0x8000) != 0);
-			if (!mods && wp >= '0' && wp <= '9')
-				digit = static_cast<char>(wp);
-			else if (!mods && wp >= VK_NUMPAD0 && wp <= VK_NUMPAD9)
-				digit = static_cast<char>('0' + (wp - VK_NUMPAD0));
-			if (digit != 0) {
+			if (!mods && wp >= '0' && wp <= '9') {
+				ch = static_cast<char>(wp);
+			} else if (!mods && wp >= VK_NUMPAD0 && wp <= VK_NUMPAD9) {
+				ch = static_cast<char>('0' + (wp - VK_NUMPAD0));
+			} else if (!mods && (wp == VK_OEM_MINUS || wp == VK_SUBTRACT) && IsSettingSigned(g_st.editRow)) {
+				if (g_st.editSelectAll || g_st.editLen == 0)
+					ch = '-';
+			}
+			if (ch != 0) {
 				if (g_st.editSelectAll) {
 					g_st.editLen = 0;
 					g_st.editSelectAll = false;
 				}
-				if (g_st.editLen < 5) {
-					g_st.editBuf[g_st.editLen++] = digit;
+				if (g_st.editLen < 6) {
+					g_st.editBuf[g_st.editLen++] = ch;
 					g_st.editBuf[g_st.editLen]   = '\0';
 				}
 				PublishState();

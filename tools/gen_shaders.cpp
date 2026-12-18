@@ -100,6 +100,7 @@ int main(int argc, char **argv)
 		{ "VsHudTile",                   "vs_5_0", &ffpPs },
 		{ "PsBlit",                      "ps_5_0", &ffpPs },
 		{ "PsBlitGamma",                 "ps_5_0", &ffpPs },
+		{ "PsBlitPostFx",                "ps_5_0", &ffpPs },
 		{ "PsSolid",                     "ps_5_0", &ffpPs },
 		{ "PsHudComp",                   "ps_5_0", &ffpPs },
 		{ "VsRetainedRigid",             "vs_5_0", &retAll },

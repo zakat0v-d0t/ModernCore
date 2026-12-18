@@ -202,7 +202,9 @@ bool D3D11Presenter::ExecuteDecoupledReplay(bool sleepIfIdle)
 	if (m_replaySlot < 0 || !m_replayColorSrv || !m_replayMainRtv)
 		return false;
 
-	const uint32_t cap = GetMaxFps();
+	const uint32_t rawCap = GetMaxFps();
+	const uint32_t cap = (!m_cachedFocused && g_cfg.backgroundFps > 0u && (rawCap == 0u || g_cfg.backgroundFps < rawCap))
+	                   ? g_cfg.backgroundFps : rawCap;
 	if (cap > 0u) {
 		m_presPaceDelayMs = 0.0f;
 		if (!WaitForPresentSlot(cap, true))
@@ -265,7 +267,7 @@ bool D3D11Presenter::ExecuteDecoupledReplay(bool sleepIfIdle)
 			doRepTs = true;
 		}
 	}
-	const bool tryDirectBb = !m_gammaActive.load(std::memory_order_acquire) && m_replayMatchSwap && m_bbRtv && m_bbTex;
+	const bool tryDirectBb = !m_gammaActive.load(std::memory_order_acquire) && !IsPostFxActive() && m_replayMatchSwap && m_bbRtv && m_bbTex;
 	if (tryDirectBb && IsVirtualGpu() && m_ctx1)
 		m_ctx1->DiscardView(m_bbRtv);
 	const bool onBb = m_exec.Execute(m_cmdBufs[m_replaySlot], true, &liveView,
@@ -430,6 +432,7 @@ void D3D11Presenter::UpdateRenderFps(float frameExecMs, float presMs, int64_t no
 			m_frameDtMs[m_frameDtHead] = dtMs;
 			m_frameDtHead = (m_frameDtHead + 1u) % kFpsRingSize;
 			if (m_frameDtCount < kFpsRingSize) ++m_frameDtCount;
+			TelemetryPushFrameTimeMs(dtMs);
 			if (m_cachedFocused) {
 				const uint32_t t = static_cast<uint32_t>(dtMs * 10.0f);
 				uint32_t prev = m_maxDtTenthMs.load(std::memory_order_relaxed);
@@ -512,6 +515,54 @@ void D3D11Presenter::UpdateRenderFps(float frameExecMs, float presMs, int64_t no
 			m_fps01PctLow = fps;
 		}
 		TelemetrySetRenderMetrics(fps, m_fps1PctLow, m_fps01PctLow, frameExecMs, m_lastGpuMs);
+		if (!g_cfg.adaptiveCrowd) {
+			if (m_crowdThrottled) {
+				m_crowdThrottled = false;
+				TelemetrySetCrowdThrottle(false);
+			}
+			m_crowdEnterQpc = 0;
+			m_crowdExitQpc  = 0;
+		} else {
+			TelemetrySnapshot ts{};
+			TelemetryRead(ts);
+			const uint32_t drawsPass  = ts.drawsPass;
+			const uint32_t totalDraws = ts.drawsRigid + ts.drawsSkin + ts.drawsIm3D + ts.drawsPass;
+			const uint32_t maxFpsCap  = GetMaxFps();
+			const float enterFpsThr = (maxFpsCap > 0u) ? (std::min)(100.0f, static_cast<float>(maxFpsCap) * 0.85f) : 100.0f;
+			const float exitFpsThr  = (maxFpsCap > 0u) ? (std::min)(115.0f, static_cast<float>(maxFpsCap) * 0.93f) : 115.0f;
+			if (!m_crowdThrottled) {
+				const bool heavy = m_cachedFocused &&
+				                   ((drawsPass >= 2500u) ||
+				                    ((drawsPass >= 1200u || totalDraws >= 4500u) && fps < enterFpsThr));
+				if (heavy) {
+					if (m_crowdEnterQpc == 0)
+						m_crowdEnterQpc = nowQpc;
+					else if ((nowQpc - m_crowdEnterQpc) >= (m_qpcFreq * 3LL) / 2LL) {
+						m_crowdThrottled = true;
+						m_crowdEnterQpc  = 0;
+						m_crowdExitQpc   = 0;
+						TelemetrySetCrowdThrottle(true);
+					}
+				} else {
+					m_crowdEnterQpc = 0;
+				}
+			} else {
+				const bool light = (drawsPass < 1800u && totalDraws < 3500u) &&
+				                   (fps >= exitFpsThr || (drawsPass < 800u && totalDraws < 2000u));
+				if (light) {
+					if (m_crowdExitQpc == 0)
+						m_crowdExitQpc = nowQpc;
+					else if ((nowQpc - m_crowdExitQpc) >= (m_qpcFreq * 3LL)) {
+						m_crowdThrottled = false;
+						m_crowdEnterQpc  = 0;
+						m_crowdExitQpc   = 0;
+						TelemetrySetCrowdThrottle(false);
+					}
+				} else {
+					m_crowdExitQpc = 0;
+				}
+			}
+		}
 		UpdateDynamicMaxFrameLatency(GetMaxFps(), fps);
 		m_fpsWindowQpc = nowQpc;
 		m_fpsFrames    = 0;

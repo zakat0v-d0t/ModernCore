@@ -70,8 +70,9 @@ public:
 	bool            IsExclusiveFullscreen() const { return m_isExclusiveFs.load(std::memory_order_acquire); }
 	bool            IsInMainSwapOp() const { return m_inMainSwapOp.load(std::memory_order_acquire); }
 	void            Drain();
+	void            PrepareMainTargetsRecreate();
 	void            NotifyDeactivated() { m_noTearFrames.store(4, std::memory_order_release); m_focusInvalidated.store(true, std::memory_order_release); m_lastFocused.store(false, std::memory_order_release); m_trimRequested.store(true, std::memory_order_release); if (m_evWake) SetEvent(m_evWake); }
-	void            NotifyRestored()    { m_noTearFrames.store(4, std::memory_order_release); m_focusInvalidated.store(true, std::memory_order_release); }
+	void            NotifyRestored()    { m_noTearFrames.store(4, std::memory_order_release); m_focusInvalidated.store(true, std::memory_order_release); if (m_evWake) SetEvent(m_evWake); }
 	bool            ReadbackTexToCpu(ID3D11Texture2D *tex, uint32_t subres, uint32_t w, uint32_t h,
 	                                 uint8_t *dst, uint32_t dstPitch, bool preserveReplay = false, bool resolveMain = false);
 	bool            ReadbackFrontBufferToCpu(ID3D11Texture2D *mainColorTex, uint32_t subres, uint32_t w, uint32_t h,
@@ -110,6 +111,8 @@ public:
 		return kSwapBufferCount;
 	}
 	bool            IsRetainedReady() const { return m_exec.IsRetainedReady(); }
+	uint32_t        ActiveForceMsaa() const { return m_activeForceMsaa; }
+	void            SetActiveForceMsaa(uint32_t v) { m_activeForceMsaa = v; }
 
 private:
 	struct WorkItem {
@@ -376,6 +379,12 @@ private:
 	uint32_t                  m_frameDtCount               = 0;
 	float                     m_fps1PctLow                 = 0.0f;
 	float                     m_fps01PctLow                = 0.0f;
+	uint32_t                  m_activeForceMsaa            = 0u;
+	uint32_t                  m_lastBgCap                  = 0u;
+	int64_t                   m_bgNextPresentQpc           = 0;
+	int64_t                   m_crowdEnterQpc              = 0;
+	int64_t                   m_crowdExitQpc               = 0;
+	bool                      m_crowdThrottled             = false;
 };
 
 } // namespace mc::gfx

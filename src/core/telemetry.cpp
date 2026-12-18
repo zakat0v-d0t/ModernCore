@@ -2,6 +2,7 @@
 
 #include <atomic>
 #include <string.h>
+#include <windows.h>
 
 namespace mc {
 
@@ -36,6 +37,12 @@ std::atomic<uint32_t> g_dSkin{ 0u };
 std::atomic<uint32_t> g_dIm3D{ 0u };
 std::atomic<uint32_t> g_dPass{ 0u };
 std::atomic<uint32_t> g_dWorldText{ 0u };
+std::atomic<bool>     g_crowdThrottle{ false };
+
+// Lock-free SPSC-style ring buffer for 120-frame frametime history (read on RenderThread).
+float                 g_frameHist[kFrametimeHistLen]{};
+std::atomic<uint32_t> g_frameHistWrite{ 0u };
+const uint64_t        g_sessionStartMs = GetTickCount64();
 
 } // namespace
 
@@ -91,11 +98,47 @@ void TelemetryRead(TelemetrySnapshot &out)
 	out.drawsIm3D      = g_dIm3D.load(std::memory_order_relaxed);
 	out.drawsPass      = g_dPass.load(std::memory_order_relaxed);
 	out.drawsWorldText = g_dWorldText.load(std::memory_order_relaxed);
+	out.crowdThrottle  = g_crowdThrottle.load(std::memory_order_relaxed);
 }
 
 float TelemetryGetSimMs()
 {
 	return g_simMs.load(std::memory_order_relaxed);
+}
+
+void TelemetryPushFrameTimeMs(float dtMs)
+{
+	const uint32_t idx = g_frameHistWrite.load(std::memory_order_relaxed);
+	g_frameHist[idx % kFrametimeHistLen] = dtMs;
+	g_frameHistWrite.store(idx + 1u, std::memory_order_release);
+}
+
+uint32_t TelemetryReadFrameHistory(float *outMs, uint32_t maxCount)
+{
+	if (!outMs || maxCount == 0u)
+		return 0u;
+	const uint32_t total = g_frameHistWrite.load(std::memory_order_acquire);
+	const uint32_t avail = (total < kFrametimeHistLen) ? total : kFrametimeHistLen;
+	const uint32_t count = (avail < maxCount) ? avail : maxCount;
+	const uint32_t start = total - count;
+	for (uint32_t i = 0u; i < count; ++i)
+		outMs[i] = g_frameHist[(start + i) % kFrametimeHistLen];
+	return count;
+}
+
+uint64_t TelemetryGetSessionStartMs()
+{
+	return g_sessionStartMs;
+}
+
+void TelemetrySetCrowdThrottle(bool active)
+{
+	g_crowdThrottle.store(active, std::memory_order_release);
+}
+
+bool TelemetryIsCrowdThrottleActive()
+{
+	return g_crowdThrottle.load(std::memory_order_acquire);
 }
 
 void UiSetHudVisible(bool vis)

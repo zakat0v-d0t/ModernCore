@@ -41,6 +41,20 @@ struct Config {
 	bool     autoHitchReport      = false;
 	bool     english              = false; // legacy mirror of language == 1
 	uint8_t  language             = 0u;    // 0 = Russian (default), 1 = English, 2 = Chinese
+	// Graphics, Power & HUD v2
+	uint32_t forceAniso           = 16u;   // Force Anisotropic Filtering: 0 = Auto, 4, 8, 16 (default)
+	uint32_t forceMsaa            = 0u;    // Force MSAA: 0 = Auto (game), 1 = Off, 2, 4, 8
+	uint32_t casStrength          = 0u;    // FidelityFX CAS sharpening: 0..100%
+	int32_t  colorVibrance        = 0;     // Color vibrance: -50..100
+	uint32_t colorContrast        = 100u;  // Contrast: 50..150%
+	uint32_t colorGamma           = 100u;  // PostFX gamma: 70..150%
+	uint32_t backgroundFps        = 20u;   // Unfocused FPS cap: 0 = Off, 10..60 (default 20)
+	bool     adaptiveCrowd        = true;  // Adaptive crowded-area throttle (disables heavy HBAO+ in crowds)
+	uint32_t hudPosition          = 0u;    // 0 = BottomCenter, 1 = BottomRight, 2 = TopLeft, 3 = TopRight
+	bool     hudCompact           = false; // Compact HUD strip
+	bool     hudGraph             = true;  // Frametime sparkline graph
+	bool     hudClock             = true;  // Local clock & session timer
+	uint32_t activeProfile        = 1u;    // 0 = MaxFPS, 1 = Balanced, 2 = Quality
 };
 
 extern Config g_cfg;
@@ -58,10 +72,17 @@ const char *PendingCrashPath();
 void LoadConfig();
 void SaveConfig();
 void ResetConfigDefaults();
+void ApplyPresetProfile(uint32_t profile);
 uint32_t GetMaxFps();
 void SetMaxFps(uint32_t fps, bool persistToIni);
 uint32_t ParseKeyNameToVk(const char *str);
 void FormatVkName(uint32_t vk, char *out, size_t cap);
+
+inline bool IsPostFxActive()
+{
+	return g_cfg.casStrength > 0u || g_cfg.colorVibrance != 0 ||
+	       g_cfg.colorContrast != 100u || g_cfg.colorGamma != 100u;
+}
 
 // True only when decoupled sub-tick interpolation / 3D reprojection is actually active
 // (CameraInterp enabled, SimHz > 0, and Render FPS cap is uncapped or above SimHz).

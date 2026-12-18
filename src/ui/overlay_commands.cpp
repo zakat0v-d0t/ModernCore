@@ -13,6 +13,22 @@ namespace mc::ui {
 
 namespace {
 
+bool MatchesTok(const char *s, const char *tok)
+{
+	const size_t n = strlen(tok);
+	return _strnicmp(s, tok, n) == 0 && (s[n] == '\0' || s[n] == ' ' || s[n] == '\t');
+}
+
+const char *AfterCmd(const char *arg, const char *cmd)
+{
+	const size_t n = strlen(cmd);
+	if (_strnicmp(arg, cmd, n) != 0) return nullptr;
+	if (arg[n] != '\0' && arg[n] != ' ' && arg[n] != '\t') return nullptr;
+	const char *sub = arg + n;
+	while (*sub == ' ' || *sub == '\t') ++sub;
+	return sub;
+}
+
 void SendMcCommandList()
 {
 	char line[256]{};
@@ -25,6 +41,9 @@ void SendMcCommandList()
 		SendSampChatInfo("{FF6EC7}/mc pedtick {FFFFFF}<0|20-1000> {CCCCCC}- Local player & car physics tickrate (100 default, 0 = off; alias: /mc cbug)");
 		SendSampChatInfo("{FF6EC7}/mc ao {FFFFFF}<0|1|2> {CCCCCC}- Ambient Occlusion HBAO+ (0=off, 1=med, 2=high)");
 		SendSampChatInfo("{FF6EC7}/mc cam {FFFFFF}[0|1] {CCCCCC}- 0ms RawInput camera + GPU motion interp | {FF6EC7}/mc fse {FFFFFF}[0|1] {CCCCCC}- Exclusive Fullscreen");
+		SendSampChatInfo("{FF6EC7}/mc profile {FFFFFF}<fps|bal|hq> {CCCCCC}| {FF6EC7}/mc af {FFFFFF}<0|4|8|16> {CCCCCC}| {FF6EC7}/mc msaa {FFFFFF}<0|1|2|4|8>");
+		SendSampChatInfo("{FF6EC7}/mc cas {FFFFFF}<0-100> {CCCCCC}| {FF6EC7}/mc vib {FFFFFF}<-50..100> {CCCCCC}| {FF6EC7}/mc bgfps {FFFFFF}<0|10-60>");
+		SendSampChatInfo("{FF6EC7}/mc crowd {FFFFFF}[0|1] {CCCCCC}- crowd throttle | {FF6EC7}/mc hudpos {FFFFFF}<bc|br|tl|tr> {CCCCCC}- HUD position");
 		SendSampChatInfo("{FF6EC7}/mc debug {FFFFFF}[sec] [note] {CCCCCC}- deep debug + upload to server (e.g. /mc debug 30)");
 		SendSampChatInfo("{FF6EC7}=== ModernCore 1.3 beta unstable Commands ===");
 	} else {
@@ -36,6 +55,9 @@ void SendMcCommandList()
 		SendSampChatInfo("{FF6EC7}/mc pedtick {FFFFFF}<0|20-1000> {CCCCCC}- тики физики персонажа/авто/стрельбы (100 дефолт, 0 = выкл; алиас: /mc cbug)");
 		SendSampChatInfo("{FF6EC7}/mc ao {FFFFFF}<0|1|2> {CCCCCC}- Ambient Occlusion HBAO+ (0=выкл, 1=средний, 2=высокий)");
 		SendSampChatInfo("{FF6EC7}/mc cam {FFFFFF}[0|1] {CCCCCC}- 0ms камера + GPU интерполяция | {FF6EC7}/mc fse {FFFFFF}[0|1] {CCCCCC}- Exclusive Fullscreen");
+		SendSampChatInfo("{FF6EC7}/mc profile {FFFFFF}<fps|bal|hq> {CCCCCC}- профиль | {FF6EC7}/mc af {FFFFFF}<0|4|8|16> {CCCCCC}| {FF6EC7}/mc msaa {FFFFFF}<0|1|2|4|8>");
+		SendSampChatInfo("{FF6EC7}/mc cas {FFFFFF}<0-100> {CCCCCC}- резкость | {FF6EC7}/mc vib {FFFFFF}<-50..100> {CCCCCC}- насыщенность | {FF6EC7}/mc bgfps {FFFFFF}<0|10-60>");
+		SendSampChatInfo("{FF6EC7}/mc crowd {FFFFFF}[0|1] {CCCCCC}- авто-толпа | {FF6EC7}/mc hudpos {FFFFFF}<bc|br|tl|tr> {CCCCCC}- позиция HUD");
 		SendSampChatInfo("{FF6EC7}/mc debug {FFFFFF}[сек] [описание] {CCCCCC}- полный дебаг + отправка на сервер (напр. /mc debug 30)");
 		SendSampChatInfo("{FF6EC7}=== Команды ModernCore 1.3 beta unstable ===");
 	}
@@ -109,6 +131,204 @@ void __cdecl hkCmdMc(const char *arg)
 		_snprintf_s(msg, sizeof(msg), _TRUNCATE, "{FF6EC7}<ModernCore> {FFFFFF}0ms Camera + Sub-Tick Motion: {A8FFB0}%s {CCCCCC}(/mc cam)", g_cfg.cameraInterp ? "ON" : "OFF");
 		SendSampChatInfo(msg);
 		LogInfo("Overlay: user set CameraInterp=%d via /mc cam", g_cfg.cameraInterp ? 1 : 0);
+		return;
+	}
+	if (const char *sub = AfterCmd(arg, "profile")) {
+		auto profName = [](uint32_t p) -> const char * {
+			return (p == 0u) ? "MaxFPS (0)" : ((p == 2u) ? "Quality (2)" : "Balanced (1)");
+		};
+		char msg[192]{};
+		if (*sub == '\0') {
+			_snprintf_s(msg, sizeof(msg), _TRUNCATE, "{FF6EC7}<ModernCore> {FFFFFF}Profile: {A8FFB0}%s {CCCCCC}(/mc profile <0|fps | 1|bal | 2|hq>)", profName(g_cfg.activeProfile));
+			SendSampChatInfo(msg);
+			return;
+		}
+		uint32_t nextProf = 99u;
+		if (MatchesTok(sub, "0") || MatchesTok(sub, "fps") || MatchesTok(sub, "maxfps"))             nextProf = 0u;
+		else if (MatchesTok(sub, "1") || MatchesTok(sub, "bal") || MatchesTok(sub, "balanced"))      nextProf = 1u;
+		else if (MatchesTok(sub, "2") || MatchesTok(sub, "hq") || MatchesTok(sub, "quality"))        nextProf = 2u;
+		if (nextProf > 2u) {
+			SendSampChatInfo("{FF6EC7}<ModernCore> {FFFFFF}Usage: {CCCCCC}/mc profile <0|fps | 1|bal | 2|hq>");
+			return;
+		}
+		ApplyPresetProfile(nextProf);
+		_snprintf_s(msg, sizeof(msg), _TRUNCATE, "{FF6EC7}<ModernCore> {FFFFFF}Profile applied: {A8FFB0}%s", profName(g_cfg.activeProfile));
+		SendSampChatInfo(msg);
+		LogInfo("Overlay: user applied Profile=%u via /mc profile", g_cfg.activeProfile);
+		return;
+	}
+	if (const char *sub = AfterCmd(arg, "af")) {
+		char msg[192]{};
+		if (*sub == '\0') {
+			if (g_cfg.forceAniso == 0u) _snprintf_s(msg, sizeof(msg), _TRUNCATE, "{FF6EC7}<ModernCore> {FFFFFF}Anisotropic Filtering: {A8FFB0}Auto (0) {CCCCCC}(/mc af <0|auto|4|8|16>)");
+			else                        _snprintf_s(msg, sizeof(msg), _TRUNCATE, "{FF6EC7}<ModernCore> {FFFFFF}Anisotropic Filtering: {A8FFB0}%ux {CCCCCC}(/mc af <0|auto|4|8|16>)", g_cfg.forceAniso);
+			SendSampChatInfo(msg);
+			return;
+		}
+		uint32_t nextAf = 99u;
+		if (MatchesTok(sub, "0") || MatchesTok(sub, "auto") || MatchesTok(sub, "off")) nextAf = 0u;
+		else if (MatchesTok(sub, "4") || MatchesTok(sub, "4x"))                        nextAf = 4u;
+		else if (MatchesTok(sub, "8") || MatchesTok(sub, "8x"))                        nextAf = 8u;
+		else if (MatchesTok(sub, "16") || MatchesTok(sub, "16x"))                      nextAf = 16u;
+		if (nextAf == 99u) {
+			SendSampChatInfo("{FF6EC7}<ModernCore> {FFFFFF}Usage: {CCCCCC}/mc af <0|auto | 4 | 8 | 16>");
+			return;
+		}
+		g_cfg.forceAniso = nextAf;
+		SaveConfig();
+		if (g_cfg.forceAniso == 0u) _snprintf_s(msg, sizeof(msg), _TRUNCATE, "{FF6EC7}<ModernCore> {FFFFFF}Anisotropic Filtering: {A8FFB0}Auto (0)");
+		else                        _snprintf_s(msg, sizeof(msg), _TRUNCATE, "{FF6EC7}<ModernCore> {FFFFFF}Anisotropic Filtering: {A8FFB0}%ux", g_cfg.forceAniso);
+		SendSampChatInfo(msg);
+		LogInfo("Overlay: user set ForceAniso=%u via /mc af", g_cfg.forceAniso);
+		return;
+	}
+	if (const char *sub = AfterCmd(arg, "msaa")) {
+		auto msaaName = [](uint32_t v) -> const char * {
+			if (v == 0u) return "Auto (0)";
+			if (v == 1u) return "OFF (1)";
+			if (v == 2u) return "2x";
+			if (v == 4u) return "4x";
+			return "8x";
+		};
+		char msg[192]{};
+		if (*sub == '\0') {
+			_snprintf_s(msg, sizeof(msg), _TRUNCATE, "{FF6EC7}<ModernCore> {FFFFFF}Force MSAA: {A8FFB0}%s {CCCCCC}(/mc msaa <0|auto|1|off|2|4|8>)", msaaName(g_cfg.forceMsaa));
+			SendSampChatInfo(msg);
+			return;
+		}
+		uint32_t nextMsaa = 99u;
+		if (MatchesTok(sub, "0") || MatchesTok(sub, "auto"))      nextMsaa = 0u;
+		else if (MatchesTok(sub, "1") || MatchesTok(sub, "off"))  nextMsaa = 1u;
+		else if (MatchesTok(sub, "2") || MatchesTok(sub, "2x"))   nextMsaa = 2u;
+		else if (MatchesTok(sub, "4") || MatchesTok(sub, "4x"))   nextMsaa = 4u;
+		else if (MatchesTok(sub, "8") || MatchesTok(sub, "8x"))   nextMsaa = 8u;
+		if (nextMsaa == 99u) {
+			SendSampChatInfo("{FF6EC7}<ModernCore> {FFFFFF}Usage: {CCCCCC}/mc msaa <0|auto | 1|off | 2 | 4 | 8>");
+			return;
+		}
+		g_cfg.forceMsaa = nextMsaa;
+		SaveConfig();
+		_snprintf_s(msg, sizeof(msg), _TRUNCATE, "{FF6EC7}<ModernCore> {FFFFFF}Force MSAA: {A8FFB0}%s", msaaName(g_cfg.forceMsaa));
+		SendSampChatInfo(msg);
+		LogInfo("Overlay: user set ForceMsaa=%u via /mc msaa", g_cfg.forceMsaa);
+		return;
+	}
+	if (const char *sub = AfterCmd(arg, "cas")) {
+		char msg[192]{};
+		if (*sub == '\0') {
+			if (g_cfg.casStrength == 0u) _snprintf_s(msg, sizeof(msg), _TRUNCATE, "{FF6EC7}<ModernCore> {FFFFFF}CAS Sharpening: {A8FFB0}OFF (0%%) {CCCCCC}(/mc cas <0-100>)");
+			else                         _snprintf_s(msg, sizeof(msg), _TRUNCATE, "{FF6EC7}<ModernCore> {FFFFFF}CAS Sharpening: {A8FFB0}%u%% {CCCCCC}(/mc cas <0-100>)", g_cfg.casStrength);
+			SendSampChatInfo(msg);
+			return;
+		}
+		unsigned long val = 999ul;
+		if (MatchesTok(sub, "off")) {
+			val = 0ul;
+		} else if (*sub >= '0' && *sub <= '9') {
+			char *end = nullptr;
+			const unsigned long parsed = strtoul(sub, &end, 10);
+			if (end != sub && (*end == '\0' || *end == ' ' || *end == '\t'))
+				val = parsed;
+		}
+		if (val > 100ul) {
+			SendSampChatInfo("{FF6EC7}<ModernCore> {FFFFFF}Usage: {CCCCCC}/mc cas <0-100>");
+			return;
+		}
+		g_cfg.casStrength = static_cast<uint32_t>(val);
+		SaveConfig();
+		if (g_cfg.casStrength == 0u) _snprintf_s(msg, sizeof(msg), _TRUNCATE, "{FF6EC7}<ModernCore> {FFFFFF}CAS Sharpening: {A8FFB0}OFF (0%%)");
+		else                         _snprintf_s(msg, sizeof(msg), _TRUNCATE, "{FF6EC7}<ModernCore> {FFFFFF}CAS Sharpening: {A8FFB0}%u%%", g_cfg.casStrength);
+		SendSampChatInfo(msg);
+		LogInfo("Overlay: user set CasStrength=%u via /mc cas", g_cfg.casStrength);
+		return;
+	}
+	if (const char *sub = AfterCmd(arg, "vib")) {
+		char msg[192]{};
+		if (*sub == '\0') {
+			_snprintf_s(msg, sizeof(msg), _TRUNCATE, "{FF6EC7}<ModernCore> {FFFFFF}Color Vibrance: {A8FFB0}%+d {CCCCCC}(/mc vib <-50..100>)", g_cfg.colorVibrance);
+			SendSampChatInfo(msg);
+			return;
+		}
+		char *end = nullptr;
+		const long val = strtol(sub, &end, 10);
+		if (end == sub || (*end != '\0' && *end != ' ' && *end != '\t') || val < -50L || val > 100L) {
+			SendSampChatInfo("{FF6EC7}<ModernCore> {FFFFFF}Usage: {CCCCCC}/mc vib <-50..100>");
+			return;
+		}
+		g_cfg.colorVibrance = static_cast<int32_t>(val);
+		SaveConfig();
+		_snprintf_s(msg, sizeof(msg), _TRUNCATE, "{FF6EC7}<ModernCore> {FFFFFF}Color Vibrance: {A8FFB0}%+d", g_cfg.colorVibrance);
+		SendSampChatInfo(msg);
+		LogInfo("Overlay: user set ColorVibrance=%d via /mc vib", g_cfg.colorVibrance);
+		return;
+	}
+	if (const char *sub = AfterCmd(arg, "bgfps")) {
+		char msg[192]{};
+		if (*sub == '\0') {
+			if (g_cfg.backgroundFps == 0u) _snprintf_s(msg, sizeof(msg), _TRUNCATE, "{FF6EC7}<ModernCore> {FFFFFF}Background FPS cap: {A8FFB0}OFF (0) {CCCCCC}(/mc bgfps <0|10-60>)");
+			else                           _snprintf_s(msg, sizeof(msg), _TRUNCATE, "{FF6EC7}<ModernCore> {FFFFFF}Background FPS cap: {A8FFB0}%u FPS {CCCCCC}(/mc bgfps <0|10-60>)", g_cfg.backgroundFps);
+			SendSampChatInfo(msg);
+			return;
+		}
+		unsigned long val = 999ul;
+		if (MatchesTok(sub, "off")) {
+			val = 0ul;
+		} else if (*sub >= '0' && *sub <= '9') {
+			char *end = nullptr;
+			const unsigned long parsed = strtoul(sub, &end, 10);
+			if (end != sub && (*end == '\0' || *end == ' ' || *end == '\t'))
+				val = parsed;
+		}
+		if (val != 0ul && (val < 10ul || val > 60ul)) {
+			SendSampChatInfo("{FF6EC7}<ModernCore> {FFFFFF}Usage: {CCCCCC}/mc bgfps <0 (off) | 10-60>");
+			return;
+		}
+		g_cfg.backgroundFps = static_cast<uint32_t>(val);
+		SaveConfig();
+		if (g_cfg.backgroundFps == 0u) _snprintf_s(msg, sizeof(msg), _TRUNCATE, "{FF6EC7}<ModernCore> {FFFFFF}Background FPS cap: {A8FFB0}OFF (0)");
+		else                           _snprintf_s(msg, sizeof(msg), _TRUNCATE, "{FF6EC7}<ModernCore> {FFFFFF}Background FPS cap: {A8FFB0}%u FPS", g_cfg.backgroundFps);
+		SendSampChatInfo(msg);
+		LogInfo("Overlay: user set BackgroundFps=%u via /mc bgfps", g_cfg.backgroundFps);
+		return;
+	}
+	if (const char *sub = AfterCmd(arg, "crowd")) {
+		if (MatchesTok(sub, "0") || MatchesTok(sub, "off"))     g_cfg.adaptiveCrowd = false;
+		else if (MatchesTok(sub, "1") || MatchesTok(sub, "on")) g_cfg.adaptiveCrowd = true;
+		else                                                    g_cfg.adaptiveCrowd = !g_cfg.adaptiveCrowd;
+		SaveConfig();
+		char msg[180]{};
+		_snprintf_s(msg, sizeof(msg), _TRUNCATE, "{FF6EC7}<ModernCore> {FFFFFF}Adaptive Crowd Throttle: {A8FFB0}%s {CCCCCC}(/mc crowd)", g_cfg.adaptiveCrowd ? "ON" : "OFF");
+		SendSampChatInfo(msg);
+		LogInfo("Overlay: user set AdaptiveCrowd=%d via /mc crowd", g_cfg.adaptiveCrowd ? 1 : 0);
+		return;
+	}
+	if (const char *sub = AfterCmd(arg, "hudpos")) {
+		auto posName = [](uint32_t p) -> const char * {
+			if (p == 1u) return "Bottom-Right (br / 1)";
+			if (p == 2u) return "Top-Left (tl / 2)";
+			if (p == 3u) return "Top-Right (tr / 3)";
+			return "Bottom-Center (bc / 0)";
+		};
+		char msg[192]{};
+		if (*sub == '\0') {
+			_snprintf_s(msg, sizeof(msg), _TRUNCATE, "{FF6EC7}<ModernCore> {FFFFFF}HUD Position: {A8FFB0}%s {CCCCCC}(/mc hudpos <bc|br|tl|tr>)", posName(g_cfg.hudPosition));
+			SendSampChatInfo(msg);
+			return;
+		}
+		uint32_t nextPos = 99u;
+		if (MatchesTok(sub, "0") || MatchesTok(sub, "bc"))      nextPos = 0u;
+		else if (MatchesTok(sub, "1") || MatchesTok(sub, "br")) nextPos = 1u;
+		else if (MatchesTok(sub, "2") || MatchesTok(sub, "tl")) nextPos = 2u;
+		else if (MatchesTok(sub, "3") || MatchesTok(sub, "tr")) nextPos = 3u;
+		if (nextPos > 3u) {
+			SendSampChatInfo("{FF6EC7}<ModernCore> {FFFFFF}Usage: {CCCCCC}/mc hudpos <0|bc | 1|br | 2|tl | 3|tr>");
+			return;
+		}
+		g_cfg.hudPosition = nextPos;
+		SaveConfig();
+		_snprintf_s(msg, sizeof(msg), _TRUNCATE, "{FF6EC7}<ModernCore> {FFFFFF}HUD Position: {A8FFB0}%s", posName(g_cfg.hudPosition));
+		SendSampChatInfo(msg);
+		LogInfo("Overlay: user set HudPosition=%u via /mc hudpos", g_cfg.hudPosition);
 		return;
 	}
 	if (_stricmp(arg, "hud") == 0) {

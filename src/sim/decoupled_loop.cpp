@@ -643,10 +643,27 @@ void DecoupledLoop::PaceBeforeTimerUpdate()
 	const uint32_t effCfgSimHz = (g_cfg.cameraInterp || (capFps > 0u && g_cfg.simHz > capFps)) ? g_cfg.simHz : 0u;
 	uint32_t hz = 0u, presentStride = 0u;
 	ComputeSimPacing(effCfgSimHz, capFps, hz, presentStride);
+	auto isSimWindowFocused = []() -> bool {
+		if (mc::input::RawInputThread::Instance().IsRunning())
+			return mc::input::RawInputThread::Instance().IsGameFocused();
+		HWND hwnd = nullptr;
+		if (!SafeReadBytes(reinterpret_cast<const void *>(0x00C97C1Cu), &hwnd, sizeof(hwnd)) || !hwnd)
+			return true;
+		if (IsIconic(hwnd) != FALSE)
+			return false;
+		HWND fg = GetForegroundWindow();
+		if (!fg)
+			return false;
+		if (fg == hwnd)
+			return true;
+		DWORD fgPid = 0;
+		GetWindowThreadProcessId(fg, &fgPid);
+		return fgPid == GetCurrentProcessId();
+	};
+	const bool simFocused = isSimWindowFocused();
 	// Never throttle ESC Pause Menu, login/fixed-camera screens, or open UI/cursor (chat/inventory/CEF/ImGui)
 	// down to low SimHz (e.g. 20 Hz) — keep menus & custom cursors buttery smooth while focused!
-	if (hz > 0u && presentStride == 0u && (capFps == 0u || capFps > hz) &&
-	    mc::input::RawInputThread::Instance().IsGameFocused()) {
+	if (hz > 0u && presentStride == 0u && (capFps == 0u || capFps > hz) && simFocused) {
 		static POINT   s_prevCurPt{};
 		static bool    s_hasCurPt = false;
 		static int64_t s_curBoostUntil = 0;
@@ -693,6 +710,11 @@ void DecoupledLoop::PaceBeforeTimerUpdate()
 		CURSORINFO ci{}; ci.cbSize = sizeof(ci);
 		const bool osCursor = (GetCursorInfo(&ci) != FALSE && (ci.flags & CURSOR_SHOWING) != 0 && ci.hCursor != nullptr);
 		mc::input::Camera1000Hz::Instance().SetUiCursorActive(osCursor || mc::IsGtaInputLocked());
+		if (!simFocused && g_cfg.backgroundFps > 0u) {
+			const uint32_t bgSimCap = (g_cfg.backgroundFps > 20u) ? g_cfg.backgroundFps : 20u;
+			if (hz == 0u || hz > bgSimCap)
+				hz = bgSimCap;
+		}
 	}
 	const uint32_t subRenderHz = GetSubtickRenderHz();
 	const uint32_t periodHz    = (subRenderHz > 0u) ? subRenderHz : hz;
@@ -742,9 +764,12 @@ void DecoupledLoop::PaceBeforeTimerUpdate()
 	}
 
 	// Anti-spiral-of-death: clamp catch-up backlog to 1 tick so spikes never trigger 0-sleep Sim bursts that starve Replays.
+	// Also clamp future deadline when target period shrinks (e.g. instant focus return from BackgroundFps).
 	const int64_t maxLag = m_targetPeriodQpc;
 	if (now - m_nextTickQpc > maxLag)
 		m_nextTickQpc = now;
+	else if (m_nextTickQpc > now + m_targetPeriodQpc)
+		m_nextTickQpc = now + m_targetPeriodQpc;
 
 	const int64_t spinMargin = m_qpcFreq / 6666LL; // ~150 us (cuts idle spin burn on 4-vCPU / ARM64 Prism)
 	g_simInPaceSleep.store(true, std::memory_order_relaxed);

@@ -546,7 +546,9 @@ bool CanRunSubtickNow(bool allowVehicle = false)
 		    *reinterpret_cast<const uint8_t *>(kCutsceneProcAddr) != 0) return false;
 		if (HWND hwnd = *reinterpret_cast<const HWND *>(kHwndAddr)) {
 			if (IsIconic(hwnd)) return false;
-			if (HWND fg = GetForegroundWindow(); fg && fg != hwnd) {
+			HWND fg = GetForegroundWindow();
+			if (!fg) return false;
+			if (fg != hwnd) {
 				DWORD fgPid = 0; GetWindowThreadProcessId(fg, &fgPid);
 				if (fgPid != GetCurrentProcessId()) return false;
 			}

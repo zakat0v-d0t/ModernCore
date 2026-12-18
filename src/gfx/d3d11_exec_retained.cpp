@@ -1,5 +1,6 @@
 #include "d3d11_cmd_stream.h"
 #include "../core/config.h"
+#include "../core/telemetry.h"
 #include "../core/debug_diag.h"
 #include "../core/debug_session.h"
 
@@ -212,7 +213,7 @@ bool D3D11Executor::ExecuteRetainedOp(CmdOp op, const void *pay, const FrameCmdB
 					m_retained.TrimPools();
 					if (m_retained.PoolEpoch() != ep0) InvalidateReplayCl();
 				}
-				if (g_cfg.ambientOcclusion == 0u) m_hbao.ReleaseRuntimeTargets();
+				if (EffectiveHbaoQuality(g_cfg.ambientOcclusion) == 0u) m_hbao.ReleaseRuntimeTargets();
 				ReleaseSimColorSnapshots();
 				if (m_ctx) m_ctx->Flush();
 			}

@@ -120,11 +120,23 @@ bool ProxyD3D11Device9::CreateMainTargets(UINT w, UINT h)
 	const D3DFORMAT dsFmt = m_pp.AutoDepthStencilFormat;
 	const bool noStencil = (m_pp.EnableAutoDepthStencil == FALSE) || dsFmt == D3DFMT_D24X8 || dsFmt == D3DFMT_D16 || dsFmt == D3DFMT_D32 || dsFmt == D3DFMT_D16_LOCKABLE || dsFmt == D3DFMT_D32F_LOCKABLE;
 	m_mainHasStencil     = !virtGpu && !noStencil;
-	const bool needDsSrv = !virtGpu || (g_cfg.ambientOcclusion > 0u);
+	const bool needDsSrv = !virtGpu || (EffectiveHbaoQuality(g_cfg.ambientOcclusion) > 0u);
 	const DXGI_FORMAT dFmt = m_mainHasStencil ? DXGI_FORMAT_R32G8X24_TYPELESS : (needDsSrv ? DXGI_FORMAT_R32_TYPELESS : DXGI_FORMAT_D32_FLOAT);
 
-	const UINT msaaCount = ResolveMsaaSampleCount(m_pp.MultiSampleType, m_pp.MultiSampleQuality, DXGI_FORMAT_B8G8R8A8_UNORM, dFmt);
+	D3DMULTISAMPLE_TYPE reqMsType = m_pp.MultiSampleType;
+	DWORD reqMsQual = m_pp.MultiSampleQuality;
+	if (g_cfg.forceMsaa == 1u) {
+		reqMsType = D3DMULTISAMPLE_NONE;
+		reqMsQual = 0u;
+	} else if (g_cfg.forceMsaa >= 2u) {
+		reqMsType = static_cast<D3DMULTISAMPLE_TYPE>(g_cfg.forceMsaa);
+		reqMsQual = 0u;
+	}
+	const UINT msaaCount = ResolveMsaaSampleCount(reqMsType, reqMsQual, DXGI_FORMAT_B8G8R8A8_UNORM, dFmt);
 	const bool isMsaa = (msaaCount > 1u);
+	const D3DMULTISAMPLE_TYPE effMsType = isMsaa ? static_cast<D3DMULTISAMPLE_TYPE>(msaaCount) : D3DMULTISAMPLE_NONE;
+	const DWORD effMsQual = 0u;
+	m_presenter.SetActiveForceMsaa(g_cfg.forceMsaa);
 
 	D3D11_TEXTURE2D_DESC cd{ w, h, 1u, 1u, DXGI_FORMAT_B8G8R8A8_UNORM, { msaaCount, 0u }, D3D11_USAGE_DEFAULT, D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE, 0u, 0u };
 	ID3D11Texture2D *cTex = nullptr; ID3D11RenderTargetView *cRtv = nullptr; ID3D11ShaderResourceView *cSrv = nullptr;
@@ -156,23 +168,26 @@ bool ProxyD3D11Device9::CreateMainTargets(UINT w, UINT h)
 		dev->CreateShaderResourceView(dTex, &dsrvd, &dSrv);
 	}
 	if (isMsaa)
-		LogInfo("MainTargets: %ux%u hardware MSAA %ux active (type=%u qual=%lu)", w, h, msaaCount, static_cast<unsigned>(m_pp.MultiSampleType), static_cast<unsigned long>(m_pp.MultiSampleQuality));
+		LogInfo("MainTargets: %ux%u hardware MSAA %ux active (req=%u force=%u qual=%lu)", w, h, msaaCount,
+		        static_cast<unsigned>(reqMsType), g_cfg.forceMsaa, static_cast<unsigned long>(reqMsQual));
+	else if (g_cfg.forceMsaa != 0u)
+		LogInfo("MainTargets: %ux%u MSAA off (force=%u)", w, h, g_cfg.forceMsaa);
 	m_presenter.SetGameResolution(w, h);
 
 	if (!m_mainColor) {
-		D3DSURFACE_DESC sd{ D3DFMT_A8R8G8B8, D3DRTYPE_SURFACE, D3DUSAGE_RENDERTARGET, D3DPOOL_DEFAULT, m_pp.MultiSampleType, m_pp.MultiSampleQuality, w, h };
+		D3DSURFACE_DESC sd{ D3DFMT_A8R8G8B8, D3DRTYPE_SURFACE, D3DUSAGE_RENDERTARGET, D3DPOOL_DEFAULT, effMsType, effMsQual, w, h };
 		m_mainColor = new D11Surface9(this, nullptr, cTex, cRtv, nullptr, cSrv, 0, sd, false, true, false);
 		m_mainColor->AddRefPrivate(); m_mainColor->Release();
 	} else {
-		m_mainColor->UpdateMainTargets(cTex, cRtv, nullptr, cSrv, w, h, m_pp.MultiSampleType, m_pp.MultiSampleQuality);
+		m_mainColor->UpdateMainTargets(cTex, cRtv, nullptr, cSrv, w, h, effMsType, effMsQual);
 	}
 
 	if (!m_mainDepth) {
-		D3DSURFACE_DESC sd{ D3DFMT_D24S8, D3DRTYPE_SURFACE, D3DUSAGE_DEPTHSTENCIL, D3DPOOL_DEFAULT, m_pp.MultiSampleType, m_pp.MultiSampleQuality, w, h };
+		D3DSURFACE_DESC sd{ D3DFMT_D24S8, D3DRTYPE_SURFACE, D3DUSAGE_DEPTHSTENCIL, D3DPOOL_DEFAULT, effMsType, effMsQual, w, h };
 		m_mainDepth = new D11Surface9(this, nullptr, dTex, nullptr, dDsv, dSrv, 0, sd, false, false, true);
 		m_mainDepth->AddRefPrivate(); m_mainDepth->Release();
 	} else {
-		m_mainDepth->UpdateMainTargets(dTex, nullptr, dDsv, dSrv, w, h, m_pp.MultiSampleType, m_pp.MultiSampleQuality);
+		m_mainDepth->UpdateMainTargets(dTex, nullptr, dDsv, dSrv, w, h, effMsType, effMsQual);
 	}
 
 	cRtv->Release(); cSrv->Release(); cTex->Release();
@@ -704,14 +719,32 @@ HRESULT ProxyD3D11Device9::PresentInternal()
 			LogWarn("RenderThread heartbeat stalled > 2500 ms");
 	}
 
+	if (m_presenter.ActiveForceMsaa() != g_cfg.forceMsaa) {
+		const UINT tw = (m_pp.BackBufferWidth  >= 64u) ? m_pp.BackBufferWidth  : (m_mainColor ? m_mainColor->Desc().Width  : 0u);
+		const UINT th = (m_pp.BackBufferHeight >= 64u) ? m_pp.BackBufferHeight : (m_mainColor ? m_mainColor->Desc().Height : 0u);
+		if (tw >= 64u && th >= 64u) {
+			m_presenter.PrepareMainTargetsRecreate();
+			if (!CreateMainTargets(tw, th)) {
+				m_presenter.SetActiveForceMsaa(g_cfg.forceMsaa);
+				LogWarn("ForceMsaa: CreateMainTargets(%ux%u, msaa=%u) failed", tw, th, g_cfg.forceMsaa);
+			} else {
+				m_suppressReplayThisFrame = true;
+			}
+		} else {
+			m_presenter.SetActiveForceMsaa(g_cfg.forceMsaa);
+		}
+	}
+
+	const bool wantVirtDsSrv = (EffectiveHbaoQuality(g_cfg.ambientOcclusion) > 0u);
 	if (m_presenter.IsVirtualGpu() && m_mainDepth && m_mainColor &&
-	    (m_mainDepth->Srv() != nullptr) != (g_cfg.ambientOcclusion > 0u)) {
-		m_presenter.Drain();
+	    (m_mainDepth->Srv() != nullptr) != wantVirtDsSrv) {
+		m_presenter.PrepareMainTargetsRecreate();
 		const UINT w = m_mainDepth->Desc().Width, h = m_mainDepth->Desc().Height;
 		D3D11_TEXTURE2D_DESC cDesc{};
 		if (m_mainColor->D3DTex()) m_mainColor->D3DTex()->GetDesc(&cDesc);
 		const DXGI_SAMPLE_DESC sDesc = (cDesc.SampleDesc.Count > 1u) ? cDesc.SampleDesc : DXGI_SAMPLE_DESC{ 1u, 0u };
-		const bool isMs = (sDesc.Count > 1u), needSrv = (g_cfg.ambientOcclusion > 0u);
+		const bool isMs = (sDesc.Count > 1u), needSrv = wantVirtDsSrv;
+		const D3DMULTISAMPLE_TYPE effMsType = isMs ? static_cast<D3DMULTISAMPLE_TYPE>(sDesc.Count) : D3DMULTISAMPLE_NONE;
 		D3D11_TEXTURE2D_DESC dd{ w, h, 1u, 1u, needSrv ? DXGI_FORMAT_R32_TYPELESS : DXGI_FORMAT_D32_FLOAT, sDesc,
 		                         D3D11_USAGE_DEFAULT, needSrv ? (D3D11_BIND_DEPTH_STENCIL | D3D11_BIND_SHADER_RESOURCE) : static_cast<UINT>(D3D11_BIND_DEPTH_STENCIL), 0u, 0u };
 		ID3D11Texture2D *dTex = nullptr; ID3D11DepthStencilView *dDsv = nullptr; ID3D11ShaderResourceView *dSrv = nullptr;
@@ -723,7 +756,7 @@ HRESULT ProxyD3D11Device9::PresentInternal()
 				if (!isMs) dsrvd.Texture2D.MipLevels = 1u;
 				dev->CreateShaderResourceView(dTex, &dsrvd, &dSrv);
 			}
-			m_mainDepth->UpdateMainTargets(dTex, nullptr, dDsv, dSrv, w, h);
+			m_mainDepth->UpdateMainTargets(dTex, nullptr, dDsv, dSrv, w, h, effMsType, 0u);
 			if (dDsv) dDsv->Release(); if (dSrv) dSrv->Release(); dTex->Release();
 		}
 	}

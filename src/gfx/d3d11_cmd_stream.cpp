@@ -1,5 +1,6 @@
 #include "d3d11_cmd_stream.h"
 #include "../core/config.h"
+#include "../core/telemetry.h"
 #include "../core/debug_diag.h"
 #include "../core/debug_session.h"
 #include "../core/debug_session_cam_deep.h"
@@ -62,6 +63,7 @@ bool D3D11Executor::Execute(const FrameCmdBuffer &buf, bool isReplay,
 	m_curPassthroughMotionId = 0; m_passBoundFlags = 0; m_radarMode = 0; m_radarScissorActive = false; m_w2dSuppress = false;
 	if (!keepReplay) { m_curFrameSeq = buf.FrameSeq(); m_lastResolvedMainSrv = nullptr; }
 	m_simFrustumDirty = m_liveFrustumDirty = m_vsFrame3dDirty = m_vsFrameRhwDirty = true;
+	if (m_lastForceAniso != g_cfg.forceAniso) { m_lastForceAniso = g_cfg.forceAniso; m_needBindReset = true; }
 	if (!isReplay || !m_hasSimPod || m_needBindReset) { InvalidateBindCache(); m_needBindReset = false; }
 	if (m_retainedReady && !keepReplay)
 		m_retained.BeginFrame(buf.FrameSeq(), isReplay, subTickAlpha, liveViewOverride != nullptr);
@@ -105,9 +107,10 @@ bool D3D11Executor::Execute(const FrameCmdBuffer &buf, bool isReplay,
 	ID3D11Resource *mainColorRes = nullptr;
 	MainTargetInfo mtInfo{};
 	bool mtHit = false;
+	const uint32_t curEffAo = EffectiveHbaoQuality(g_cfg.ambientOcclusion);
 	if (keepReplay) {
 		// Offscreen flush never renders to mainRtv and must not overwrite m_cachedMtInfo for the pinned Replay slot.
-	} else if (isReplay && m_cachedMtSeq == buf.FrameSeq() && m_cachedMtRtv == mainRtv) {
+	} else if (isReplay && m_cachedMtSeq == buf.FrameSeq() && m_cachedMtRtv == mainRtv && m_cachedMtEffAo == curEffAo) {
 		mtInfo = m_cachedMtInfo;
 		mtHit  = true;
 	}
@@ -120,7 +123,7 @@ bool D3D11Executor::Execute(const FrameCmdBuffer &buf, bool isReplay,
 		mainRtv->GetResource(&mainColorRes);
 	if (!keepReplay && !mtHit) {
 		mtInfo = AnalyzeMainTarget(buf, mainRtv, mainColorRes, !isReplay);
-		if (!isReplay) { m_cachedMtInfo = mtInfo; m_cachedMtSeq = buf.FrameSeq(); m_cachedMtRtv = mainRtv; }
+		if (!isReplay) { m_cachedMtInfo = mtInfo; m_cachedMtSeq = buf.FrameSeq(); m_cachedMtRtv = mainRtv; m_cachedMtEffAo = curEffAo; }
 	}
 	const bool effReusesOff = mtInfo.reusesOffscreenRt && !(isReplay && mtInfo.smallOffReuseOk);
 	const bool effBindsMain2 = (isReplay && !effReusesOff) ? mtInfo.replayBindsMainAsSrv : mtInfo.bindsMainAsSrv;
@@ -908,12 +911,13 @@ bool D3D11Executor::Execute(const FrameCmdBuffer &buf, bool isReplay,
 			break;
 		}
 		if (m_recordingReplayCl && m_clAbort) break;
-		if (!m_prepSkipDraw && g_cfg.ambientOcclusion > 0u && mtInfo.has3dAoWorld && cmdOff == mtInfo.last3dAoCmdOff && m_curRtv == effectiveMainRtv && m_curDsSrv) {
+		const uint32_t effAo = EffectiveHbaoQuality(g_cfg.ambientOcclusion);
+		if (!m_prepSkipDraw && effAo > 0u && mtInfo.has3dAoWorld && cmdOff == mtInfo.last3dAoCmdOff && m_curRtv == effectiveMainRtv && m_curDsSrv) {
 			flushSimDynPrimBatch(); mainCopiedToSrc = false;
 			if (m_gpuProfActive) SwitchGpuProfBucket(GpuProfBucket::Off);
 			bool hbaoUsed = false, hbaoAbort = false;
 			m_hbao.Apply(m_ctx, m_curRtv, m_curDsv, m_curDsSrv, m_vp, m_curRtW, m_curRtH, mtInfo.last3dProj,
-			             liveViewOverride ? m_replayProjScale : 1.0f, g_cfg.ambientOcclusion, mtInfo.last3dFogEnd,
+			             liveViewOverride ? m_replayProjScale : 1.0f, effAo, mtInfo.last3dFogEnd,
 			             m_recordingReplayCl, m_recordingReplayCl ? &hbaoUsed : nullptr,
 			             m_recordingReplayCl ? &hbaoAbort : nullptr, dumping && !isReplay);
 			if (m_recordingReplayCl) {

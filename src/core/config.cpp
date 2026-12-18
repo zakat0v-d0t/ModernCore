@@ -41,7 +41,7 @@ void WriteIniUtf8(bool onlyIfMissing)
 		return;
 
 	static const uint8_t kUtf8Bom[3] = { 0xEF, 0xBB, 0xBF };
-	char buf[8192]{};
+	char buf[16384]{};
 	int n = 0;
 	if (g_cfg.language != 0u) {
 		n = _snprintf_s(
@@ -152,7 +152,22 @@ void WriteIniUtf8(bool onlyIfMissing)
 			"; Language: 0 = Russian (default), 1 = English, 2 = Chinese\r\n"
 			"Language=%u\r\n"
 			"English=%u\r\n"
-			"ConfigVersion=22\r\n",
+			"\r\n"
+			"; Graphics, Power & HUD v2\r\n"
+			"ActiveProfile=%u\r\n"
+			"ForceAniso=%u\r\n"
+			"ForceMsaa=%u\r\n"
+			"CasStrength=%u\r\n"
+			"ColorVibrance=%d\r\n"
+			"ColorContrast=%u\r\n"
+			"ColorGamma=%u\r\n"
+			"BackgroundFps=%u\r\n"
+			"AdaptiveCrowd=%u\r\n"
+			"HudPosition=%u\r\n"
+			"HudCompact=%u\r\n"
+			"HudGraph=%u\r\n"
+			"HudClock=%u\r\n"
+			"ConfigVersion=23\r\n",
 			g_cfg.enabled ? 1u : 0u,
 			g_cfg.allowTearing ? 1u : 0u,
 			g_cfg.asyncPresent ? 1u : 0u,
@@ -185,7 +200,20 @@ void WriteIniUtf8(bool onlyIfMissing)
 			g_cfg.logEnabled ? 1u : 0u,
 			g_cfg.telemetry ? 1u : 0u,
 			static_cast<unsigned>(g_cfg.language),
-			g_cfg.english ? 1u : 0u);
+			g_cfg.english ? 1u : 0u,
+			g_cfg.activeProfile,
+			g_cfg.forceAniso,
+			g_cfg.forceMsaa,
+			g_cfg.casStrength,
+			g_cfg.colorVibrance,
+			g_cfg.colorContrast,
+			g_cfg.colorGamma,
+			g_cfg.backgroundFps,
+			g_cfg.adaptiveCrowd ? 1u : 0u,
+			g_cfg.hudPosition,
+			g_cfg.hudCompact ? 1u : 0u,
+			g_cfg.hudGraph ? 1u : 0u,
+			g_cfg.hudClock ? 1u : 0u);
 	} else {
 		n = _snprintf_s(
 			buf, sizeof(buf), _TRUNCATE,
@@ -295,7 +323,22 @@ void WriteIniUtf8(bool onlyIfMissing)
 			"; Язык интерфейса: 0 = Русский (по умолчанию), 1 = English, 2 = 中文\r\n"
 			"Language=%u\r\n"
 			"English=%u\r\n"
-			"ConfigVersion=22\r\n",
+			"\r\n"
+			"; Графика, энергосбережение и HUD v2\r\n"
+			"ActiveProfile=%u\r\n"
+			"ForceAniso=%u\r\n"
+			"ForceMsaa=%u\r\n"
+			"CasStrength=%u\r\n"
+			"ColorVibrance=%d\r\n"
+			"ColorContrast=%u\r\n"
+			"ColorGamma=%u\r\n"
+			"BackgroundFps=%u\r\n"
+			"AdaptiveCrowd=%u\r\n"
+			"HudPosition=%u\r\n"
+			"HudCompact=%u\r\n"
+			"HudGraph=%u\r\n"
+			"HudClock=%u\r\n"
+			"ConfigVersion=23\r\n",
 			g_cfg.enabled ? 1u : 0u,
 			g_cfg.allowTearing ? 1u : 0u,
 			g_cfg.asyncPresent ? 1u : 0u,
@@ -328,7 +371,20 @@ void WriteIniUtf8(bool onlyIfMissing)
 			g_cfg.logEnabled ? 1u : 0u,
 			g_cfg.telemetry ? 1u : 0u,
 			static_cast<unsigned>(g_cfg.language),
-			g_cfg.english ? 1u : 0u);
+			g_cfg.english ? 1u : 0u,
+			g_cfg.activeProfile,
+			g_cfg.forceAniso,
+			g_cfg.forceMsaa,
+			g_cfg.casStrength,
+			g_cfg.colorVibrance,
+			g_cfg.colorContrast,
+			g_cfg.colorGamma,
+			g_cfg.backgroundFps,
+			g_cfg.adaptiveCrowd ? 1u : 0u,
+			g_cfg.hudPosition,
+			g_cfg.hudCompact ? 1u : 0u,
+			g_cfg.hudGraph ? 1u : 0u,
+			g_cfg.hudClock ? 1u : 0u);
 	}
 	if (n > 0 && g_cfg.autoDumpFrame > 0u && static_cast<size_t>(n) + 32u < sizeof(buf)) {
 		const int extra = _snprintf_s(buf + n, sizeof(buf) - static_cast<size_t>(n), _TRUNCATE,
@@ -501,6 +557,62 @@ void LoadConfig()
 		}
 	}
 
+	{
+		const int prof = static_cast<int>(GetPrivateProfileIntA("ModernCore", "ActiveProfile", 1, g_iniPath));
+		g_cfg.activeProfile = (prof >= 0 && prof <= 2) ? static_cast<uint32_t>(prof) : 1u;
+	}
+	{
+		const int aniso = static_cast<int>(GetPrivateProfileIntA("ModernCore", "ForceAniso", 16, g_iniPath));
+		if (aniso <= 0) g_cfg.forceAniso = 0u;
+		else if (aniso <= 4) g_cfg.forceAniso = 4u;
+		else if (aniso <= 8) g_cfg.forceAniso = 8u;
+		else g_cfg.forceAniso = 16u;
+	}
+	{
+		const int msaa = static_cast<int>(GetPrivateProfileIntA("ModernCore", "ForceMsaa", 0, g_iniPath));
+		if (msaa <= 0) g_cfg.forceMsaa = 0u;
+		else if (msaa == 1) g_cfg.forceMsaa = 1u;
+		else if (msaa <= 2) g_cfg.forceMsaa = 2u;
+		else if (msaa <= 4) g_cfg.forceMsaa = 4u;
+		else g_cfg.forceMsaa = 8u;
+	}
+	{
+		const int cas = static_cast<int>(GetPrivateProfileIntA("ModernCore", "CasStrength", 0, g_iniPath));
+		g_cfg.casStrength = (cas <= 0) ? 0u : ((cas > 100) ? 100u : static_cast<uint32_t>(cas));
+	}
+	{
+		char vibBuf[32]{};
+		GetPrivateProfileStringA("ModernCore", "ColorVibrance", "0", vibBuf, sizeof(vibBuf), g_iniPath);
+		long vibVal = strtol(vibBuf, nullptr, 10);
+		if (vibVal < -50L) vibVal = -50L;
+		if (vibVal > 100L) vibVal = 100L;
+		g_cfg.colorVibrance = static_cast<int32_t>(vibVal);
+	}
+	{
+		const int con = static_cast<int>(GetPrivateProfileIntA("ModernCore", "ColorContrast", 100, g_iniPath));
+		g_cfg.colorContrast = (con < 50) ? 50u : ((con > 150) ? 150u : static_cast<uint32_t>(con));
+	}
+	{
+		const int gam = static_cast<int>(GetPrivateProfileIntA("ModernCore", "ColorGamma", 100, g_iniPath));
+		g_cfg.colorGamma = (gam < 70) ? 70u : ((gam > 150) ? 150u : static_cast<uint32_t>(gam));
+	}
+	{
+		const int bg = static_cast<int>(GetPrivateProfileIntA("ModernCore", "BackgroundFps", 20, g_iniPath));
+		if (bg <= 0) g_cfg.backgroundFps = 0u;
+		else if (bg < 10) g_cfg.backgroundFps = 10u;
+		else if (bg > 60) g_cfg.backgroundFps = 60u;
+		else g_cfg.backgroundFps = static_cast<uint32_t>(bg);
+	}
+	g_cfg.adaptiveCrowd = getBool("AdaptiveCrowd", 1);
+
+	{
+		const int pos = static_cast<int>(GetPrivateProfileIntA("ModernCore", "HudPosition", 0, g_iniPath));
+		g_cfg.hudPosition = (pos >= 0 && pos <= 3) ? static_cast<uint32_t>(pos) : 0u;
+	}
+	g_cfg.hudCompact = getBool("HudCompact", 0);
+	g_cfg.hudGraph   = getBool("HudGraph", 1);
+	g_cfg.hudClock   = getBool("HudClock", 1);
+
 	const uint32_t cfgVer   = static_cast<uint32_t>(GetPrivateProfileIntA("ModernCore", "ConfigVersion", 1, g_iniPath));
 	bool migrated = false;
 	if (cfgVer < 3u) {
@@ -549,8 +661,7 @@ void LoadConfig()
 			g_cfg.pedTickHz = 100u;
 		migrated = true;
 	}
-	if (cfgVer < 22u) {
-		// Remove ForcedLevel from user INI (engine tier is managed automatically by Boot Sentinel).
+	if (cfgVer < 23u) {
 		migrated = true;
 	}
 
@@ -590,6 +701,47 @@ void ResetConfigDefaults()
 	g_cfg.simHz = DetectDefaultSimHz();
 	g_cfg.logEnabled = prevLog;
 	g_maxFpsAtomic.store(g_cfg.maxFps, std::memory_order_relaxed);
+	SaveConfig();
+}
+
+void ApplyPresetProfile(uint32_t profile)
+{
+	if (profile > 2u) profile = 1u;
+	g_cfg.activeProfile = profile;
+	if (profile == 0u) {
+		// MaxFPS
+		g_cfg.ambientOcclusion = 0u;
+		g_cfg.forceMsaa        = 1u;
+		g_cfg.forceAniso       = 4u;
+		g_cfg.casStrength      = 0u;
+		g_cfg.colorVibrance    = 0;
+		g_cfg.colorContrast    = 100u;
+		g_cfg.colorGamma       = 100u;
+		g_cfg.adaptiveCrowd    = true;
+		g_cfg.cameraInterp     = true;
+		g_cfg.hiZCulling       = true;
+		g_cfg.occlusionOff     = true;
+	} else if (profile == 1u) {
+		// Balanced
+		g_cfg.ambientOcclusion = 0u;
+		g_cfg.forceMsaa        = 0u;
+		g_cfg.forceAniso       = 16u;
+		g_cfg.casStrength      = 25u;
+		g_cfg.colorVibrance    = 0;
+		g_cfg.colorContrast    = 100u;
+		g_cfg.colorGamma       = 100u;
+		g_cfg.adaptiveCrowd    = true;
+	} else {
+		// Quality
+		g_cfg.ambientOcclusion = 2u;
+		g_cfg.forceMsaa        = 4u;
+		g_cfg.forceAniso       = 16u;
+		g_cfg.casStrength      = 40u;
+		g_cfg.colorVibrance    = 15;
+		g_cfg.colorContrast    = 100u;
+		g_cfg.colorGamma       = 100u;
+		g_cfg.adaptiveCrowd    = false;
+	}
 	SaveConfig();
 }
 

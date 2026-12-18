@@ -475,6 +475,7 @@ public:
 	             float radarDYaw = 0.0f, bool prepareOnly = false, bool willPinReplay = true);
 	void InvalidateReplayCache();
 	void InvalidateReplayCl();
+	void ResetMainTargetState();
 	void SetAnisoTier(uint8_t tier);
 	void UpdateAdaptiveAniso(float gpuMs);
 	void UpdateGammaLut(const D3DGAMMARAMP &ramp);
@@ -956,7 +957,7 @@ private:
 	float                     m_clGuardCamPos[3]      = {};
 	float                     m_clRecordProjScale = 1.0f, m_replayClCfK[3] = {};
 	D3DMATRIX                 m_clWtProj{}, m_clWtFallbackView{};
-	uint32_t                  m_clWtVpW = 0u, m_clWtVpH = 0u, m_clHbaoQuality = 0u;
+	uint32_t                  m_clWtVpW = 0u, m_clWtVpH = 0u, m_clHbaoQuality = 0u, m_clForceAniso = 0u, m_lastForceAniso = 0u, m_cachedMtEffAo = 0u;
 	uint32_t                  m_replayClSeq = 0u, m_replayClFailedSeq = 0u, m_replayClSeqTracked = 0u;
 	uint32_t                  m_replayClSeqCount = 0u, m_replayClPoolEpoch = 0u;
 	uint32_t                  m_replayClDrawCalls = 0u, m_replayClHudSaved = 0u;

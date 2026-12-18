@@ -2,6 +2,7 @@
 #include "../retained/local_live_pose.h"
 #include "../input/camera_1000hz.h"
 #include "../core/config.h"
+#include "../core/telemetry.h"
 #include "../core/debug_session.h"
 #include "../core/log.h"
 #include "../core/render_debug.h"
@@ -408,7 +409,7 @@ void D3D11Executor::SetAnisoTier(uint8_t tier)
 
 void D3D11Executor::UpdateAdaptiveAniso(float gpuMs)
 {
-	if (gpuMs <= 0.0f || m_isVirtualGpu) return;
+	if (gpuMs <= 0.0f || m_isVirtualGpu || g_cfg.forceAniso >= 4u) return;
 	// Heavy EMA + 64-sample streak hysteresis: never flicker Aniso on 1-frame GPU spikes (rail/road blur flash).
 	// Fast discrete GPUs (<2.8ms) stay at 8x AF; bandwidth-limited GPUs (GT 730, R7 350X, GTX 750 Ti) step down 8x->4x->1x.
 	static float s_ema = 0.0f; static uint32_t s_streak = 0u; static uint8_t s_pending = 2u;
@@ -795,8 +796,9 @@ bool D3D11Executor::TryExecuteReplayCl(const FrameCmdBuffer &buf, bool isReplay,
 		return false;
 	ID3D11RenderTargetView *wantRtv = m_replayClDirectBb ? overrideMainRtv : mainRtv;
 	const bool curLivePose = mc::retained::HasLocalLivePose();
-	if (m_replayClSeq != buf.FrameSeq() || m_replayClRtv != wantRtv || !wantRtv || (m_replayClUsedMsaa2d && !m_msaa2dSrv) || (liveViewOverride != nullptr) != m_clRecordedWithLiveView || curLivePose != m_clRecordedWithLivePose || m_clHbaoQuality != g_cfg.ambientOcclusion) {
-		if (IsDebugSessionActive()) DebugSessionRecordClInvalidation(buf.FrameSeq(), (m_clHbaoQuality != g_cfg.ambientOcclusion) ? "hbao" : ((curLivePose != m_clRecordedWithLivePose) ? "livePose" : ((m_replayClSeq != buf.FrameSeq()) ? "seq" : ((m_replayClRtv != wantRtv) ? "rtv" : "liveView"))));
+	const uint32_t effAo = EffectiveHbaoQuality(g_cfg.ambientOcclusion);
+	if (m_replayClSeq != buf.FrameSeq() || m_replayClRtv != wantRtv || !wantRtv || (m_replayClUsedMsaa2d && !m_msaa2dSrv) || (liveViewOverride != nullptr) != m_clRecordedWithLiveView || curLivePose != m_clRecordedWithLivePose || m_clHbaoQuality != effAo || m_clForceAniso != g_cfg.forceAniso) {
+		if (IsDebugSessionActive()) DebugSessionRecordClInvalidation(buf.FrameSeq(), (m_clForceAniso != g_cfg.forceAniso) ? "aniso" : ((m_clHbaoQuality != effAo) ? "hbao" : ((curLivePose != m_clRecordedWithLivePose) ? "livePose" : ((m_replayClSeq != buf.FrameSeq()) ? "seq" : ((m_replayClRtv != wantRtv) ? "rtv" : "liveView")))));
 		InvalidateReplayCl(); return false;
 	}
 	if (m_clRecordedWithLiveView && m_clCulledAnyPass && liveViewOverride) {
@@ -869,7 +871,7 @@ void D3D11Executor::BeginReplayClRecordCtx(const FrameCmdBuffer &buf, const Main
 	m_clVsFrameSlotCount = 0u; m_clPassMotionSlotCount = 0u;
 	m_clHasTrans = false; m_clHasRadar = false; m_clCulledAnyPass = false;
 	m_clRadarRotated = (liveViewOverride != nullptr) && (fabsf(radarDYaw) > 1e-4f);
-	m_clUsesWorldText = false; m_clUsesHbao = false; m_clReprojCamCount = 0u; m_clWtLiveView = false; m_clHbaoQuality = g_cfg.ambientOcclusion;
+	m_clUsesWorldText = false; m_clUsesHbao = false; m_clReprojCamCount = 0u; m_clWtLiveView = false; m_clHbaoQuality = EffectiveHbaoQuality(g_cfg.ambientOcclusion); m_clForceAniso = g_cfg.forceAniso;
 	m_clRecordedWithLiveView = (liveViewOverride != nullptr); m_clRecordedWithLivePose = mc::retained::HasLocalLivePose(); m_clRecordProjScale = m_replayProjScale;
 	if (liveViewOverride) {
 		m_clGuardView = *liveViewOverride;

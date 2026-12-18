@@ -16,7 +16,7 @@ namespace mc::ui::detail {
 constexpr uint32_t kAtlasW      = 1024u;
 constexpr uint32_t kAtlasH      = 1024u;
 constexpr uint32_t kMaxVerts    = 24576u;
-constexpr uint32_t kMaxHudVerts = 2048u;
+constexpr uint32_t kMaxHudVerts = 4096u;
 constexpr int      kFontCount   = 5;
 
 constexpr uint32_t kFlagAtlasX  = 680u;
@@ -115,8 +115,17 @@ public:
 	float CapH(int i) const { return m_capH[i]; }
 
 private:
-	float PushBitmapHudLine(UINT sw, UINT sh, float bottomY, const char *line, uint32_t labelOverrideCol = 0u);
+	struct HudColorSpan {
+		int      start = 0;
+		int      end   = 0;
+		uint32_t col   = 0u;
+	};
+
+	float PushBitmapHudLine(float startX, float startY, float scale, const char *line,
+	                        uint32_t labelOverrideCol = 0u,
+	                        const HudColorSpan *spans = nullptr, int spanCount = 0);
 	void  RenderHud(UINT sw, UINT sh, const TelemetrySnapshot &t, bool debugHud);
+	void  RenderHudGraph(float x, float y, float w, float h);
 	void  RecordDrawCommands(ID3D11DeviceContext *target, ID3D11RenderTargetView *bbRtv,
 	                         ID3D11Buffer *vb, UINT sw, UINT sh, UINT drawVertCount) const;
 
@@ -150,9 +159,12 @@ private:
 	std::vector<uint8_t>      m_scratch;
 	std::unordered_map<uint32_t, GlyphMetric> m_glyphs;
 	std::vector<UiVert>       m_verts;
-	char                      m_hudLine[128]     = {};
-	char                      m_hudDbgLine1[128] = {};
-	char                      m_hudDbgLine2[128] = {};
+	char                      m_hudLine[192]     = {};
+	char                      m_hudDbgLine1[160] = {};
+	char                      m_hudDbgLine2[160] = {};
+	HudColorSpan              m_hudSpans[4]      = {};
+	int                       m_hudSpanCount     = 0;
+	bool                      m_hudCrowd         = false;
 	ULONGLONG                 m_lastHudTick      = 0u;
 	bool                      m_lastDebugHud     = false;
 	bool                      m_hudDbgHasErr     = false;

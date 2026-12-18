@@ -1,4 +1,5 @@
 #include "d3d11_cmd_stream.h"
+#include "../core/config.h"
 #include "../core/debug_diag.h"
 #include "../core/log.h"
 #include <stdlib.h>
@@ -418,8 +419,15 @@ ID3D11RasterizerState *D3D11Executor::GetRasterizerState()
 
 ID3D11SamplerState *D3D11Executor::GetSamplerState(uint32_t s)
 {
+	const uint32_t magF = m_smp[s][D3DSAMP_MAGFILTER];
+	const uint32_t minF = m_smp[s][D3DSAMP_MINFILTER];
+	const uint32_t mipF = m_smp[s][D3DSAMP_MIPFILTER];
+	const bool forceAniso = !m_isVirtualGpu && (g_cfg.forceAniso >= 4u) &&
+	                        (minF >= D3DTEXF_LINEAR && magF >= D3DTEXF_LINEAR && mipF != D3DTEXF_NONE);
 	const uint32_t anisoCap = m_isVirtualGpu ? 2u : ((m_anisoTier >= 2u) ? 16u : ((m_anisoTier == 1u) ? 4u : 1u));
-	const uint32_t maxAniso = (std::min)(anisoCap, (std::max)(1u, static_cast<uint32_t>(m_smp[s][D3DSAMP_MAXANISOTROPY])));
+	const uint32_t maxAniso = forceAniso
+		? (std::min)(16u, (std::max)(4u, g_cfg.forceAniso))
+		: (std::min)(anisoCap, (std::max)(1u, static_cast<uint32_t>(m_smp[s][D3DSAMP_MAXANISOTROPY])));
 	float biasF = 0.0f;
 	memcpy(&biasF, &m_smp[s][D3DSAMP_MIPMAPLODBIAS], 4);
 	if (biasF < -8.0f) biasF = -8.0f;
@@ -444,7 +452,8 @@ ID3D11SamplerState *D3D11Executor::GetSamplerState(uint32_t s)
 		(static_cast<uint64_t>(maxAniso & 0x1Fu) << 18) |
 		(static_cast<uint64_t>(maxMip & 0xFu) << 23) |
 		(static_cast<uint64_t>(static_cast<uint32_t>(qBias + 32) & 0x7Fu) << 27) |
-		(static_cast<uint64_t>(bHash) << 34);
+		(static_cast<uint64_t>(bHash) << 34) |
+		(static_cast<uint64_t>(forceAniso ? 1u : 0u) << 50);
 
 	if (key == m_lastSmpKey[s] && m_lastSmpObj[s]) return m_lastSmpObj[s];
 	auto it = m_smpCache.find(key);
@@ -452,10 +461,7 @@ ID3D11SamplerState *D3D11Executor::GetSamplerState(uint32_t s)
 	if (m_smpCache.size() >= 2048u) return m_blitSmp;
 
 	D3D11_SAMPLER_DESC d{};
-	const uint32_t magF = m_smp[s][D3DSAMP_MAGFILTER];
-	const uint32_t minF = m_smp[s][D3DSAMP_MINFILTER];
-	const uint32_t mipF = m_smp[s][D3DSAMP_MIPFILTER];
-	if ((minF == D3DTEXF_ANISOTROPIC || magF == D3DTEXF_ANISOTROPIC) && maxAniso > 1u) {
+	if (forceAniso || ((minF == D3DTEXF_ANISOTROPIC || magF == D3DTEXF_ANISOTROPIC) && maxAniso > 1u)) {
 		d.Filter        = D3D11_FILTER_ANISOTROPIC;
 		d.MaxAnisotropy = maxAniso;
 	} else {
@@ -485,6 +491,7 @@ ID3D11SamplerState *D3D11Executor::GetSamplerState(uint32_t s)
 
 	ID3D11SamplerState *smp = nullptr;
 	m_dev->CreateSamplerState(&d, &smp);
+	if (!smp) return m_blitSmp;
 	m_smpCache[key] = smp;
 	m_lastSmpKey[s] = key;
 	m_lastSmpObj[s] = smp;
@@ -857,18 +864,45 @@ void D3D11Executor::BlitToBackbuffer(ID3D11RenderTargetView *dstRtv, UINT dstW, 
 	m_ctx->IASetInputLayout(nullptr);
 	m_ctx->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
 	m_ctx->VSSetShader(m_shaders.vsBlit, nullptr, 0);
-	const bool useGamma = applyGamma && m_shaders.psBlitGamma && m_gammaLutSrv;
-	m_ctx->PSSetShader(useGamma ? m_shaders.psBlitGamma : m_shaders.psBlit, nullptr, 0);
+	const bool usePostFx      = IsPostFxActive() && m_shaders.psBlitPostFx && m_cbBlitRect;
+	const bool wantGamma      = applyGamma && m_gammaLutSrv;
+	const bool useGammaShader = !usePostFx && wantGamma && m_shaders.psBlitGamma;
+	const bool bindGammaLut   = (usePostFx && wantGamma) || useGammaShader;
+	if (usePostFx) {
+		struct PostFxCb { float params0[4]; float params1[4]; };
+		static_assert(sizeof(PostFxCb) == 32u, "PostFxCb must match 32-byte m_cbBlitRect");
+		D3D11_MAPPED_SUBRESOURCE mapped{};
+		if (SUCCEEDED(m_ctx->Map(m_cbBlitRect, 0, D3D11_MAP_WRITE_DISCARD, 0, &mapped))) {
+			auto *cb = static_cast<PostFxCb *>(mapped.pData);
+			const float w = dstW > 0u ? static_cast<float>(dstW) : 1.0f;
+			const float h = dstH > 0u ? static_cast<float>(dstH) : 1.0f;
+			cb->params0[0] = 1.0f / w;
+			cb->params0[1] = 1.0f / h;
+			cb->params0[2] = static_cast<float>(g_cfg.casStrength) * 0.01f;
+			cb->params0[3] = static_cast<float>(g_cfg.colorVibrance) * 0.01f;
+			const float gammaNorm = (g_cfg.colorGamma >= 10u) ? (static_cast<float>(g_cfg.colorGamma) * 0.01f) : 1.0f;
+			cb->params1[0] = static_cast<float>(g_cfg.colorContrast) * 0.01f;
+			cb->params1[1] = 1.0f / gammaNorm;
+			cb->params1[2] = wantGamma ? 1.0f : 0.0f;
+			cb->params1[3] = 0.0f;
+			m_ctx->Unmap(m_cbBlitRect, 0);
+		}
+		m_ctx->PSSetShader(m_shaders.psBlitPostFx, nullptr, 0);
+		m_ctx->PSSetConstantBuffers(0, 1, &m_cbBlitRect);
+	} else {
+		m_ctx->PSSetShader(useGammaShader ? m_shaders.psBlitGamma : m_shaders.psBlit, nullptr, 0);
+	}
 	ID3D11ShaderResourceView *srvs[2] = { srcSrv, m_gammaLutSrv };
 	ID3D11SamplerState *smps[2] = { (pointSample && m_blitPointSmp) ? m_blitPointSmp : m_blitSmp, m_blitSmp };
-	m_ctx->PSSetShaderResources(0, useGamma ? 2u : 1u, srvs);
-	m_ctx->PSSetSamplers(0, useGamma ? 2u : 1u, smps);
+	const UINT bindCnt = bindGammaLut ? 2u : 1u;
+	m_ctx->PSSetShaderResources(0, bindCnt, srvs);
+	m_ctx->PSSetSamplers(0, bindCnt, smps);
 	float bf[4] = {};
 	m_ctx->OMSetBlendState(m_blitBlend, bf, 0xFFFFFFFFu);
 	m_ctx->OMSetDepthStencilState(m_blitDs, 0);
 	m_ctx->RSSetState(m_blitRast);
 	m_ctx->Draw(3, 0);
-	m_ctx->PSSetShaderResources(0, useGamma ? 2u : 1u, nullSrv);
+	m_ctx->PSSetShaderResources(0, bindCnt, nullSrv);
 	m_ctx->OMSetRenderTargets(m_curRtv ? 1u : 0u, m_curRtv ? &m_curRtv : nullptr, m_curDsv);
 	D3D11_VIEWPORT rvp{
 		static_cast<float>(m_vp.X), static_cast<float>(m_vp.Y),
@@ -931,6 +965,34 @@ void D3D11Executor::ReleaseSimColorSnapshots()
 	m_simSnapW = m_simSnapH = m_msaaStretchW = m_msaaStretchH = m_msaa2dW = m_msaa2dH = 0u;
 	m_simSnapFmt = m_msaaStretchFmt = DXGI_FORMAT_UNKNOWN;
 	m_hasSimSnaps = false; m_lastResolvedMainSrv = nullptr;
+}
+
+void D3D11Executor::ResetMainTargetState()
+{
+	if (m_ctx) {
+		ID3D11ShaderResourceView *nullSrvs[8] = {};
+		m_ctx->PSSetShaderResources(0, 8, nullSrvs);
+		m_ctx->OMSetRenderTargets(0, nullptr, nullptr);
+	}
+	InvalidateReplayCache();
+	ReleaseSimColorSnapshots();
+	if (m_curRtRes) { m_curRtRes->Release(); m_curRtRes = nullptr; }
+	m_curRtv        = nullptr;
+	m_curDsv        = nullptr;
+	m_curRoDsv      = nullptr;
+	m_curDsSrv      = nullptr;
+	m_execMainRtv   = nullptr;
+	m_cachedMtRtv   = nullptr;
+	m_cachedMtSeq   = UINT64_MAX;
+	m_cachedMtEffAo = 0u;
+	m_curRtIsMsaa   = false;
+	m_dsvBoundRo    = false;
+	if (m_retainedReady) {
+		m_retained.InvalidateHiZ();
+		m_retained.SetRtIsMsaa(false);
+	}
+	m_hbao.ReleaseRuntimeTargets();
+	InvalidateBindCache();
 }
 
 ID3D11ShaderResourceView *D3D11Executor::ResolveMsaaStretch(ID3D11Texture2D *srcTex, uint32_t srcSubres, DXGI_FORMAT fmt, uint32_t w, uint32_t h)

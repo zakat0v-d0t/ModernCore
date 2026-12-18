@@ -2,6 +2,7 @@
 
 #include "retained_shaders.h"
 #include "tex_array_pool.h"
+#include "../core/config.h"
 
 #include <d3d9.h>
 #include <d3d11.h>
@@ -703,12 +704,18 @@ private:
 
 	// Static D3D11 pipeline states
 	ID3D11SamplerState         *m_smpLinear    = nullptr;
+	ID3D11SamplerState         *m_smpAniso8    = nullptr;
 	ID3D11SamplerState         *m_smpAniso4    = nullptr;
 	ID3D11SamplerState         *m_smpTrilinear = nullptr;
 	uint8_t                     m_anisoTier    = 2u;
+	bool                        m_isVirtualGpu = false;
 	bool                        m_isLowEndIgpu = false;
 	bool                        m_rtIsMsaa     = false;
 	ID3D11SamplerState *ActiveWorldSampler() const {
+		if (m_isVirtualGpu && m_smpTrilinear) return m_smpTrilinear;
+		if (g_cfg.forceAniso >= 16u && m_smpLinear) return m_smpLinear;
+		if (g_cfg.forceAniso >= 8u && m_smpAniso8) return m_smpAniso8;
+		if (g_cfg.forceAniso >= 4u && m_smpAniso4) return m_smpAniso4;
 		if ((m_useDefaultSrvRing || m_anisoTier == 0u) && m_smpTrilinear) return m_smpTrilinear;
 		if (m_anisoTier == 1u && m_smpAniso4) return m_smpAniso4;
 		return m_smpLinear;

@@ -1,5 +1,6 @@
 #include "d3d11_cmd_stream.h"
 #include "../core/config.h"
+#include "../core/telemetry.h"
 #include "../core/debug_session.h"
 #include "../core/log.h"
 #include <algorithm>
@@ -703,7 +704,7 @@ D3D11Executor::MainTargetInfo D3D11Executor::AnalyzeMainTarget(const FrameCmdBuf
 						info.overwritesMainFirst = true;
 					decidedFirst = true;
 				}
-				if (g_cfg.ambientOcclusion > 0u && !aoWorldLocked && c.itemCount > 0u && isPersp3d(c.env.proj) && isFullMainVp()) {
+				if (EffectiveHbaoQuality(g_cfg.ambientOcclusion) > 0u && !aoWorldLocked && c.itemCount > 0u && isPersp3d(c.env.proj) && isFullMainVp()) {
 					const auto *items = buf.RetainedDrawsAt(c.itemArenaOff);
 					bool hasOpaque = false;
 					if (items) {
