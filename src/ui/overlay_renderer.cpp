@@ -203,8 +203,10 @@ bool NativeUiRenderer::EnsureInit(ID3D11Device *dev)
 	if (FAILED(dev->CreateBuffer(&cbd, nullptr, &m_cb))) { Shutdown(); return false; }
 
 	D3D11_BUFFER_DESC vbd{};
-	vbd.ByteWidth = kMaxVerts * sizeof(UiVert); vbd.Usage = D3D11_USAGE_DEFAULT;
-	vbd.BindFlags = D3D11_BIND_VERTEX_BUFFER;
+	vbd.ByteWidth      = kMaxVerts * sizeof(UiVert);
+	vbd.Usage          = D3D11_USAGE_DYNAMIC;
+	vbd.BindFlags      = D3D11_BIND_VERTEX_BUFFER;
+	vbd.CPUAccessFlags = D3D11_CPU_ACCESS_WRITE;
 	if (FAILED(dev->CreateBuffer(&vbd, nullptr, &m_vb))) { Shutdown(); return false; }
 	vbd.ByteWidth = kMaxHudVerts * sizeof(UiVert);
 	if (FAILED(dev->CreateBuffer(&vbd, nullptr, &m_hudVb))) { Shutdown(); return false; }
@@ -250,7 +252,9 @@ bool NativeUiRenderer::EnsureInit(ID3D11Device *dev)
 	m_scratch.reserve(2048);
 	m_hudLine[0] = m_hudDbgLine1[0] = m_hudDbgLine2[0] = '\0';
 	m_hudSpanCount = 0; m_hudCrowd = false;
-	m_lastHudTick = 0u; m_lastDebugHud = false;
+	m_lastHudTick = 0u; m_lastHudGraphTick = 0u; m_lastDebugHud = false;
+	m_lastHudGraphCfg = false; m_lastHudPosCfg = 0u;
+	m_lastHudCompactCfg = false; m_lastHudClockCfg = false;
 	m_vbCachedCount = m_vbCacheSw = m_vbCacheSh = 0u;
 	m_vbCacheValid = false;
 	m_initOk = true;
@@ -333,7 +337,9 @@ void NativeUiRenderer::Shutdown()
 	m_glyphs.clear(); m_atlasCpu.clear(); m_verts.clear();
 	m_hudLine[0] = m_hudDbgLine1[0] = m_hudDbgLine2[0] = '\0';
 	m_hudSpanCount = 0; m_hudCrowd = false;
-	m_lastHudTick = 0u; m_lastDebugHud = false;
+	m_lastHudTick = 0u; m_lastHudGraphTick = 0u; m_lastDebugHud = false;
+	m_lastHudGraphCfg = false; m_lastHudPosCfg = 0u;
+	m_lastHudCompactCfg = false; m_lastHudClockCfg = false;
 	m_vbCachedCount = m_vbCacheSw = m_vbCacheSh = 0u;
 	m_vbCacheValid = false; m_initOk = false; m_dev = nullptr;
 }
@@ -671,11 +677,14 @@ void NativeUiRenderer::RenderHudGraph(float x, float y, float w, float h)
 void NativeUiRenderer::RenderHud(UINT sw, UINT sh, const TelemetrySnapshot &t, bool debugHud)
 {
 	const ULONGLONG now = GetTickCount64();
-	if (!m_hudLine[0] || debugHud != m_lastDebugHud || t.crowdThrottle != m_hudCrowd || (now - m_lastHudTick) >= 250u) {
-		m_lastHudTick  = now;
-		m_lastDebugHud = debugHud;
-		m_hudSpanCount = 0;
-		m_hudCrowd     = t.crowdThrottle;
+	const bool fmtCfgChanged = (g_cfg.hudCompact != m_lastHudCompactCfg) || (g_cfg.hudClock != m_lastHudClockCfg);
+	if (!m_hudLine[0] || debugHud != m_lastDebugHud || fmtCfgChanged || t.crowdThrottle != m_hudCrowd || (now - m_lastHudTick) >= 250u) {
+		m_lastHudTick       = now;
+		m_lastDebugHud      = debugHud;
+		m_lastHudCompactCfg = g_cfg.hudCompact;
+		m_lastHudClockCfg   = g_cfg.hudClock;
+		m_hudSpanCount      = 0;
+		m_hudCrowd          = t.crowdThrottle;
 
 		const float fps     = (t.renderFps > 0.0f) ? t.renderFps : 0.0f;
 		float low1          = (t.fps1PctLow > 0.0f) ? t.fps1PctLow : fps;
@@ -927,11 +936,17 @@ void NativeUiRenderer::Render(ID3D11Device *dev, ID3D11DeviceContext *ctx, ID3D1
 	if (!st.hudVisible && !st.menuOpen && !debugHud) return;
 	if (!EnsureInit(dev)) return;
 
-	const bool hudLive = g_cfg.hudGraph && (st.hudVisible || debugHud);
-	const bool hudTextDue = !m_hudLine[0] || debugHud != m_lastDebugHud ||
-	                        (GetTickCount64() - m_lastHudTick) >= 250u;
-	const bool canReuseVb = !st.menuOpen && !hudLive && m_vbCacheValid && !hudTextDue &&
-	                        m_vbCacheSw == sw && m_vbCacheSh == sh && !m_atlasDirty && m_vbCachedCount > 0u;
+	const ULONGLONG now = GetTickCount64();
+	const bool hudActive = (st.hudVisible || debugHud);
+	const bool hudCfgChanged = (g_cfg.hudGraph != m_lastHudGraphCfg) ||
+	                           (g_cfg.hudPosition != m_lastHudPosCfg) ||
+	                           (g_cfg.hudCompact != m_lastHudCompactCfg) ||
+	                           (g_cfg.hudClock != m_lastHudClockCfg);
+	const bool hudGraphDue = g_cfg.hudGraph && hudActive && (now - m_lastHudGraphTick) >= 33u;
+	const bool hudTextDue  = !m_hudLine[0] || debugHud != m_lastDebugHud || hudCfgChanged ||
+	                         (now - m_lastHudTick) >= 250u;
+	const bool canReuseVb  = !st.menuOpen && m_vbCacheValid && !hudTextDue && !hudGraphDue &&
+	                         m_vbCacheSw == sw && m_vbCacheSh == sh && !m_atlasDirty && m_vbCachedCount > 0u;
 
 	UINT drawVertCount = m_vbCachedCount;
 	ID3D11Buffer *activeVb = m_vbCachedUseHud ? m_hudVb : m_vb;
@@ -940,7 +955,7 @@ void NativeUiRenderer::Render(ID3D11Device *dev, ID3D11DeviceContext *ctx, ID3D1
 		TelemetryRead(t);
 
 		m_verts.clear();
-		if (st.hudVisible || debugHud) {
+		if (hudActive) {
 			UINT hudSw = sw;
 			if (st.menuOpen) {
 				DrawerLayout tmpLo{};
@@ -949,6 +964,10 @@ void NativeUiRenderer::Render(ID3D11Device *dev, ID3D11DeviceContext *ctx, ID3D1
 					hudSw = static_cast<UINT>(tmpLo.panelRect.x);
 			}
 			RenderHud(hudSw, sh, t, debugHud);
+			m_lastHudGraphCfg = g_cfg.hudGraph;
+			m_lastHudPosCfg   = g_cfg.hudPosition;
+			if (g_cfg.hudGraph)
+				m_lastHudGraphTick = now;
 		}
 		if (st.menuOpen)
 			RenderDrawer(sw, sh, t, st);
@@ -965,10 +984,19 @@ void NativeUiRenderer::Render(ID3D11Device *dev, ID3D11DeviceContext *ctx, ID3D1
 
 		const bool useHudVb = !st.menuOpen && m_hudVb && m_verts.size() <= kMaxHudVerts;
 		activeVb = useHudVb ? m_hudVb : m_vb;
-		const UINT vbBytes = static_cast<UINT>(m_verts.size() * sizeof(UiVert));
-		const D3D11_BOX vbBox{ 0u, 0u, 0u, vbBytes, 1u, 1u };
-		ctx->UpdateSubresource(activeVb, 0, &vbBox, m_verts.data(), 0, 0);
-		drawVertCount = static_cast<UINT>(m_verts.size());
+		const size_t maxVertsForBuf = useHudVb ? static_cast<size_t>(kMaxHudVerts) : static_cast<size_t>(kMaxVerts);
+		const size_t copyCount = (std::min)(m_verts.size(), maxVertsForBuf);
+		const size_t vbBytes = copyCount * sizeof(UiVert);
+		D3D11_MAPPED_SUBRESOURCE mapped{};
+		if (SUCCEEDED(ctx->Map(activeVb, 0u, D3D11_MAP_WRITE_DISCARD, 0u, &mapped)) && mapped.pData) {
+			memcpy(mapped.pData, m_verts.data(), vbBytes);
+			ctx->Unmap(activeVb, 0u);
+		} else {
+			m_vbCacheValid  = false;
+			m_vbCachedCount = 0u;
+			return;
+		}
+		drawVertCount = static_cast<UINT>(copyCount);
 		if (m_vbCacheSw != sw || m_vbCacheSh != sh) {
 			const UiCb cb{ { 1.0f / static_cast<float>(sw), 1.0f / static_cast<float>(sh) }, { 0.0f, 0.0f } };
 			ctx->UpdateSubresource(m_cb, 0, nullptr, &cb, 0, 0);

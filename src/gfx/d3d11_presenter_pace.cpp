@@ -131,10 +131,16 @@ bool D3D11Presenter::WaitForGpuPaceSlot(uint32_t maxInFlight, bool yieldOnWork)
 	const float rGpu        = m_gpuBoundNoReplay ? 0.0f : m_repGpuMs.load(std::memory_order_relaxed);
 	const float effGpu      = (rGpu > 0.0f) ? rGpu : m_lastGpuMs;
 	const bool hasCefGpu    = SentinelEnv().hasAmazing || SentinelEnv().hasArizona;
-	// 35 ms safety cap on slow/unknown GPUs; on fast discrete GPUs (<4 ms, >=4 swap buffers) bound NEW_SIM wait so
-	// a transient WDDM preemption never stalls the screen for 35 ms (#49996).
-	const int64_t safetyMs  = (!yieldOnWork && effGpu > 0.0f && effGpu < 4.0f && SwapBufferCount() >= 4u)
-		? (std::max)(8LL, static_cast<int64_t>(effGpu * 4.0f + 4.0f)) : 35LL;
+	// Smooth safety cap scaled to effGpu (avoids the hard 4.0 ms -> 35 ms cliff that turned
+	// transient DXVK/WDDM texture-upload bursts into 30-38 ms RT_SPIKE freezes, while still
+	// bounding GPU queue depth on slow GPUs).
+	int64_t safetyMs = 35LL;
+	if (effGpu > 0.0f && SwapBufferCount() >= 4u) {
+		const int64_t scaled = static_cast<int64_t>(effGpu * 3.0f + 6.0f);
+		const int64_t lo     = yieldOnWork ? 6LL : 8LL;
+		const int64_t hi     = yieldOnWork ? 18LL : 24LL;
+		safetyMs = (std::clamp)(scaled, lo, hi);
+	}
 	const int64_t safetyLimit = (m_qpcFreq * safetyMs) / 1000LL;
 	auto recordSpinWait = [&](bool haveNow) {
 		if (!haveNow) QueryPerformanceCounter(&now);
@@ -531,8 +537,12 @@ void D3D11Presenter::UpdateRenderFps(float frameExecMs, float presMs, int64_t no
 			const float enterFpsThr = (maxFpsCap > 0u) ? (std::min)(100.0f, static_cast<float>(maxFpsCap) * 0.85f) : 100.0f;
 			const float exitFpsThr  = (maxFpsCap > 0u) ? (std::min)(115.0f, static_cast<float>(maxFpsCap) * 0.93f) : 115.0f;
 			if (!m_crowdThrottled) {
+				const bool gpuBoundAo = (g_cfg.ambientOcclusion > 0u) &&
+				                        ((m_lastGpuMs >= 8.0f && fps < enterFpsThr) ||
+				                         (m_gpuBoundNoReplay && m_lastGpuMs >= 7.5f));
 				const bool heavy = m_cachedFocused &&
-				                   ((drawsPass >= 2500u) ||
+				                   (gpuBoundAo ||
+				                    (drawsPass >= 2500u) ||
 				                    ((drawsPass >= 1200u || totalDraws >= 4500u) && fps < enterFpsThr));
 				if (heavy) {
 					if (m_crowdEnterQpc == 0)
@@ -547,7 +557,12 @@ void D3D11Presenter::UpdateRenderFps(float frameExecMs, float presMs, int64_t no
 					m_crowdEnterQpc = 0;
 				}
 			} else {
-				const bool light = (drawsPass < 1800u && totalDraws < 3500u) &&
+				// Require real GPU headroom when AO is configured so disabling HBAO+ never ping-pongs
+				// back on/off every 4.5 s in GPU-bound scenes (e.g. MSAA 8x + AO=2).
+				const bool gpuHeadroom = (g_cfg.ambientOcclusion == 0u) ||
+				                         (!m_gpuBoundNoReplay && (m_lastGpuMs <= 0.0f || m_lastGpuMs < 5.2f));
+				const bool light = gpuHeadroom &&
+				                   (drawsPass < 1800u && totalDraws < 3500u) &&
 				                   (fps >= exitFpsThr || (drawsPass < 800u && totalDraws < 2000u));
 				if (light) {
 					if (m_crowdExitQpc == 0)

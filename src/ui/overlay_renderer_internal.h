@@ -165,9 +165,14 @@ private:
 	HudColorSpan              m_hudSpans[4]      = {};
 	int                       m_hudSpanCount     = 0;
 	bool                      m_hudCrowd         = false;
-	ULONGLONG                 m_lastHudTick      = 0u;
-	bool                      m_lastDebugHud     = false;
-	bool                      m_hudDbgHasErr     = false;
+	ULONGLONG                 m_lastHudTick       = 0u;
+	ULONGLONG                 m_lastHudGraphTick  = 0u;
+	bool                      m_lastDebugHud      = false;
+	bool                      m_hudDbgHasErr      = false;
+	bool                      m_lastHudGraphCfg   = false;
+	uint32_t                  m_lastHudPosCfg     = 0u;
+	bool                      m_lastHudCompactCfg = false;
+	bool                      m_lastHudClockCfg   = false;
 	UINT                      m_vbCachedCount    = 0u;
 	UINT                      m_vbCacheSw        = 0u;
 	UINT                      m_vbCacheSh        = 0u;
